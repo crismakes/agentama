@@ -47,10 +47,26 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
 `~/.codex/sessions/**/rollout-*-<THREAD_ID>.jsonl` for `task_started` (`turn_trigger: "queue"`) and
 `task_complete`. The `codex-desktop` driver encodes exactly this.
 
+### Codex Desktop facts (verified 2026-12-05, ChatGPT.app bundling codex-cli 0.173.0-alpha.4.1)
+
+- Codex Desktop lives inside `ChatGPT.app`; `~/.local/bin/codex` links to its bundled CLI. Deep link `codex://threads/<id>` opens a thread.
+- `codex queue` writes to `~/.codex/queue_1.sqlite`. Desktop drains it **only for threads it has loaded**; otherwise
+  the message waits until the thread is opened. `--resume` always warns "could not resume … start a local daemon"
+  and still exits 0, even when Desktop then runs the turn. So exit 0 ≠ delivered; the driver notifies after 20 s without `task_started`.
+- Unknown thread id/name: exit 1 with a clear stderr message.
+- Records are `{"type":"event_msg","payload":{"type":"task_started"|"task_complete"|"turn_aborted",…}}`.
+  `turn_trigger` sits in `payload.turn_attribution` (`queue`, `composer`, `exec`, …), next to `parent_turn_id`.
+  `last_agent_message` is on `task_complete`'s payload and can be `null`.
+- `turn_aborted` (`reason: "interrupted"`) ends a turn without `task_complete`. An abort followed within ~100 ms by a
+  child `task_started` whose `parent_turn_id` is the aborted turn is a hand-off, not the end of the turn.
+- `task_complete` usually follows the final reply within 1 s, but waits for Desktop's `node_repl` `turn_ended`
+  hook (timeout 600 s); in a freshly loaded thread that took ~3.5 min once.
+- Sanitized real records: `test/fixtures/codex-rollout-desktop.jsonl`.
+
 ## Next steps
 
-1. Verify `codex-desktop` against real Codex Desktop: real rollout records (add a sanitized fixture under
-   `test/fixtures/`), `codex queue` exit codes, `last_agent_message` location.
+1. ~~Verify `codex-desktop` against real Codex Desktop~~ — done 2026-12-05 (see facts above). Still untested live:
+   a real user interrupt and the stall notification end to end (both covered by unit tests on real records).
 2. Antigravity driver: check `antigravity --help` for a chat/agent subcommand (VS Code has `code chat`),
    and look under `~/.gemini/` for per-turn conversation files. Until then use `manual`.
 3. Try Claude Code desktop as lead (`driver: pull`): `wait` tool vs. `ahub wait --agent lead --forever` as a

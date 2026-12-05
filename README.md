@@ -97,7 +97,7 @@ A driver tells the hub how to deliver a message into one agent's session and how
 |---|---|---|---|
 | `pull` | the agent calls `wait` / `inbox` itself | — | stable. For a lead you talk to directly |
 | `exec` | runs a command per turn (`preset: claude-code`, or any `command:`) | process exit | stable; tested with real Claude Code |
-| `codex-desktop` | `codex queue --thread <id> --resume --message …` into an open Codex Desktop thread | `task_complete` in `~/.codex/sessions/**/rollout-*-<id>.jsonl` | **experimental**: relies on Codex internals; tested against a simulated rollout only |
+| `codex-desktop` | `codex queue --thread <id> --resume --message …` into an open Codex Desktop thread | `task_complete` / `turn_aborted` in `~/.codex/sessions/**/rollout-*-<id>.jsonl` | **experimental**: relies on Codex internals; verified with real Codex Desktop (codex-cli 0.173). The thread must be open in Codex Desktop: a queued message waits until it is, and you get a notification after `pickup_timeout_ms` (20 s) |
 | `manual` | copies the message to the clipboard and notifies you to paste it | the agent posts a reply (or `ahub done <id>`) | universal fallback |
 | `human` | desktop notification | — | built in |
 
@@ -151,7 +151,7 @@ npm test        # unit tests + end-to-end over HTTP/MCP with a simulated Codex a
 
 ## Roadmap
 
-- Antigravity driver; Codex Desktop driver verified against real rollouts
+- Antigravity driver
 - Tasks with dependencies on top of threads
 - macOS menu bar app (reads the same API)
 - Publish to npm under a final name (`agent-hub` is taken)

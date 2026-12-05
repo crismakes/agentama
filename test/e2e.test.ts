@@ -121,6 +121,7 @@ describe("rollout parsing", () => {
   it("finds task events wherever they sit in the record", () => {
     expect(parseRolloutLine(JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_trigger: "queue" } }))).toEqual({
       kind: "started",
+      trigger: "queue",
     });
     expect(parseRolloutLine(JSON.stringify({ msg: { type: "task_complete", last_agent_message: "ok" } }))).toEqual({ kind: "complete", output: "ok" });
     expect(parseRolloutLine(JSON.stringify({ type: "response_item", payload: { type: "message" } }))).toBeNull();
