@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import YAML from "yaml";
 
 export interface AgentConfig {
-  /** Driver id: exec | codex-desktop | manual | pull | human */
+  /** Driver id: exec | codex-desktop | antigravity | manual | pull | human */
   driver: string;
   /** Free-text role, shown to other agents (e.g. "developer", "reviewer"). */
   role?: string;

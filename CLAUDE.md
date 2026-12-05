@@ -26,7 +26,7 @@ conversation state and wakes agents; it never runs models or hosts sessions.
 
 - `src/hub.ts` — all coordination logic (post, wake/dispatch, rounds, wait, limits)
 - `src/store.ts` — SQLite via built-in `node:sqlite` (Node ≥ 22.13)
-- `src/drivers/` — `pull`, `exec` (preset `claude-code`), `codex-desktop` (experimental), `manual`, `human`
+- `src/drivers/` — `pull`, `exec` (preset `claude-code`), `codex-desktop`, `antigravity` (both experimental), `manual`, `human`
 - `src/server.ts` — HTTP: `/mcp`, `/api/*`, SSE `/api/events`, dashboard; `src/mcp.ts` — MCP tools
 - `src/cli/index.ts` — `ahub` CLI; `templates/` — lead/member instruction blocks; `dashboard/index.html`
 - `test/` — unit tests with fake drivers; e2e over HTTP/MCP with simulated Codex rollout and CLI agents
@@ -63,12 +63,36 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
   hook (timeout 600 s); in a freshly loaded thread that took ~3.5 min once.
 - Sanitized real records: `test/fixtures/codex-rollout-desktop.jsonl`.
 
+### Antigravity facts (verified 2026-12-05, Antigravity.app 2.38.0)
+
+- Not VS Code-based any more: no `antigravity` CLI, no `chat` subcommand. Two CLIs: `~/.gemini/bin/agy` (a separate
+  terminal agent, like `claude -p`; `agy mcp add` writes `~/.gemini/config/mcp_config.json`) and
+  `~/.gemini/antigravity/bin/agentapi` (wraps `language_server agentapi`; talks to the running desktop app).
+- `agentapi` needs `ANTIGRAVITY_LS_ADDRESS=127.0.0.1:<httpPort>` and `ANTIGRAVITY_CSRF_TOKEN`, both from
+  `~/.gemini/antigravity/daemon/hub_<port>.json` (`{pid, httpsPort, httpPort, lsVersion, csrfToken}`; stale files
+  of dead pids stay behind). It prints JSON `{response, error}`; some errors exit 0; echoed text may break the JSON.
+- `agentapi send-message <conversation_id> <text>` arrives as a SYSTEM_MESSAGE step ("Message from System") and
+  starts a turn synchronously (status is RUNNING when the command returns). `--as-user` is refused
+  ("only … by a sidecar"); the driver does not try to get around that.
+- Antigravity's model refused a system message asking for tool use ("instructions disguised as system messages")
+  until the conversation's user had explained agent-hub. Hence the Antigravity `delivery_note` in the instructions.
+- Status via the language server's Connect API: `POST http://127.0.0.1:<httpPort>/exa.language_server_pb.LanguageServerService/<Method>`,
+  JSON body, header `x-antigravity-csrf-token`. `GetAllCascadeTrajectories` → `trajectorySummaries[id]`
+  `{status: CASCADE_RUN_STATUS_IDLE|RUNNING|…, stepCount, latestExecutorTerminationReason}`; the reason is stale while
+  running. `GetCascadeTrajectorySteps {cascadeId, stepOffset}` → steps; final answer = last non-empty
+  `plannerResponse.response`. Multi-step tool turns stay RUNNING throughout. Cancel → IDLE with `USER_CANCELED` and
+  the planner step `CORTEX_STEP_STATUS_CANCELED`.
+- Conversations are SQLite (`conversations/<id>.db`) with protobuf step blobs; `conversation_summaries.db` lags the API. Use the API.
+- Real step data: `test/fixtures/antigravity-steps.json`.
+
 ## Next steps
 
 1. ~~Verify `codex-desktop` against real Codex Desktop~~ — done 2026-12-05 (see facts above). Still untested live:
    a real user interrupt and the stall notification end to end (both covered by unit tests on real records).
-2. Antigravity driver: check `antigravity --help` for a chat/agent subcommand (VS Code has `code chat`),
-   and look under `~/.gemini/` for per-turn conversation files. Until then use `manual`.
+2. ~~Antigravity driver~~ — done 2026-12-05 (`driver: antigravity`, see facts above). Still untested: a turn the user
+   starts by hand, a turn waiting for a permission approval (status unknown), Antigravity restarting mid-turn, and
+   whether the desktop app reads `agy mcp add` config (so Antigravity agents can `post` instead of relying on the
+   fallback relay).
 3. Try Claude Code desktop as lead (`driver: pull`): `wait` tool vs. `ahub wait --agent lead --forever` as a
    background command.
 4. Rename package/CLI from agent-hub/ahub to agentama (npm name `agent-hub` is taken).

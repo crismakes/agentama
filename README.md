@@ -22,6 +22,7 @@ you ⇄ the lead (any agent, in its own app)
    threads · read cursors · wake rules · parallel rounds
         │  drivers
         ├─▶ Codex Desktop   (codex queue + rollout file)
+        ├─▶ Antigravity     (agentapi send-message + local status API)
         ├─▶ Claude Code     (headless, resumes a session)
         └─▶ anything else   (manual: clipboard + notification)
 ```
@@ -74,6 +75,10 @@ agents:
     driver: codex-desktop   # EXPERIMENTAL
     session: <codex thread id>
     role: developer
+  research:
+    driver: antigravity     # EXPERIMENTAL
+    session: <antigravity conversation id>
+    role: researcher
   review:
     driver: exec
     preset: claude-code     # headless Claude Code, resuming one session across turns
@@ -98,6 +103,7 @@ A driver tells the hub how to deliver a message into one agent's session and how
 | `pull` | the agent calls `wait` / `inbox` itself | — | stable. For a lead you talk to directly |
 | `exec` | runs a command per turn (`preset: claude-code`, or any `command:`) | process exit | stable; tested with real Claude Code |
 | `codex-desktop` | `codex queue --thread <id> --resume --message …` into an open Codex Desktop thread | `task_complete` / `turn_aborted` in `~/.codex/sessions/**/rollout-*-<id>.jsonl` | **experimental**: relies on Codex internals; verified with real Codex Desktop (codex-cli 0.173). The thread must be open in Codex Desktop: a queued message waits until it is, and you get a notification after `pickup_timeout_ms` (20 s) |
+| `antigravity` | `agentapi send-message <conversation id> …` into an Antigravity conversation (arrives as "Message from System") | conversation status RUNNING → IDLE via the running Antigravity's local API; final answer from the turn's last response | **experimental**: relies on Antigravity internals; verified with Antigravity 2.38. The conversation must get its `ahub instructions` first, or the model refuses system messages that ask for tool use |
 | `manual` | copies the message to the clipboard and notifies you to paste it | the agent posts a reply (or `ahub done <id>`) | universal fallback |
 | `human` | desktop notification | — | built in |
 
@@ -138,7 +144,7 @@ ahub status | read <thread> | wait --agent <id> [--forever] | inbox --agent <id>
 ## Limits and caveats
 
 - **Local trust only.** The hub binds to 127.0.0.1 and has no authentication: any local process can post as any agent.
-- **Driver fragility.** `codex-desktop` depends on an undocumented command and file format and may break when Codex updates.
+- **Driver fragility.** `codex-desktop` and `antigravity` depend on undocumented commands, files and local APIs and may break when those apps update.
 - **Headless permissions.** `exec` agents run unattended; grant exactly the tools they need via `args`.
 - Requires Node ≥ 22.13 (uses the built-in `node:sqlite`).
 
@@ -151,7 +157,6 @@ npm test        # unit tests + end-to-end over HTTP/MCP with a simulated Codex a
 
 ## Roadmap
 
-- Antigravity driver
 - Tasks with dependencies on top of threads
 - macOS menu bar app (reads the same API)
 - Publish to npm under a final name (`agent-hub` is taken)

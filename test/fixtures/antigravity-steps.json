@@ -1,0 +1,57 @@
+{
+  "_comment": "Real GetCascadeTrajectorySteps results from Antigravity 2.38.0 (stepOffset = first step of the turn), reduced to type, status and plannerResponse text.",
+  "tool_turn": [
+    {
+      "type": "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+      "status": "CORTEX_STEP_STATUS_DONE"
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "plannerResponse": {
+        "response": null,
+        "modifiedResponse": null
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+      "status": "CORTEX_STEP_STATUS_DONE"
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "plannerResponse": {
+        "response": "I do not have a separate file-listing tool in this environment, so I listed `/private/tmp/claude-501/s/060830436877/scratchpad/codex-probe` using `run_command` (`ls -la`):\n\n- **Files/entries (excluding `.` and `..`):** `0` (empty directory; `ls -la` returned `total 0` with only `.` and `..`).",
+        "modifiedResponse": "I do not have a separate file-listing tool in this environment, so I listed `/private/tmp/claude-501/s/060830436877/scratchpad/codex-probe` using `run_command` (`ls -la`):\n\n- **Files/entries (excluding `.` and `..`):** `0` (empty directory; `ls -la` returned `total 0` with only `.` and `..`)."
+      }
+    }
+  ],
+  "canceled_turn": [
+    {
+      "type": "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+      "status": "CORTEX_STEP_STATUS_DONE"
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+      "status": "CORTEX_STEP_STATUS_CANCELED",
+      "plannerResponse": {
+        "response": "Throughout human history, bridges have served as much more than mere functional connections across physical obstacles; they are monuments to engineering ingenuity, architectural ambition, and the innate human desire to overcome division. From the simplest fallen log placed across a stream to the soaring suspension cables of the modern era, bridges reflect the technological evolution, economic priorities, and aesthetic sensibilities of the civilizations that created them.\n\n### Antiquity and the Birth of Structural Form\n\nThe earliest bridges were gifts of nature. Fallen trees, naturally formed stone arches created by erosion, and thick vines dangling across ravines provided primitive humans",
+        "modifiedResponse": "Throughout human history, bridges have served as much more than mere functional connections across physical obstacles; they are monuments to engineering ingenuity, architectural ambition, and the innate human desire to overcome division. From the simplest fallen log placed across a stream to the soaring suspension cables of the modern era, bridges reflect the technological evolution, economic priorities, and aesthetic sensibilities of the civilizations that created them.\n\n### Antiquity and the Birth of Structural Form\n\nThe earliest bridges were gifts of nature. Fallen trees, naturally formed stone arches created by erosion, and thick vines dangling across ravines provided primitive humans"
+      }
+    }
+  ],
+  "simple_turn": [
+    {
+      "type": "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+      "status": "CORTEX_STEP_STATUS_DONE"
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "plannerResponse": {
+        "response": "SENT-OK",
+        "modifiedResponse": "SENT-OK"
+      }
+    }
+  ]
+}

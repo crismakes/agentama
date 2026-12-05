@@ -88,8 +88,10 @@ agents:
     session: CODEX_THREAD_ID
     role: developer — implements tasks
   review:
-    driver: manual          # fallback: copies the message to your clipboard and notifies you to paste it
+    driver: antigravity     # EXPERIMENTAL: delivers into an Antigravity conversation via \`agentapi send-message\`
+    session: ANTIGRAVITY_CONVERSATION_ID
     role: reviewer — verifies, reviews code, researches
+  # any agent can use  driver: manual  — copies the message to your clipboard and notifies you to paste it
 
 groups:
   workers: [dev, review]
@@ -103,7 +105,7 @@ groups:
 
 common(program.command("connect <agent>").description("Show how to connect an agent's harness to the hub, and its instructions")).option(
   "--harness <name>",
-  "claude-code | codex | gemini | generic",
+  "claude-code | codex | antigravity | gemini | generic",
 ).action((agent, opts) => {
   const cfg = config(opts);
   const a = cfg.agents[agent];
@@ -112,12 +114,16 @@ common(program.command("connect <agent>").description("Show how to connect an ag
     process.exit(1);
   }
   const url = `${hubUrl(opts)}/mcp?agent=${agent}`;
-  const harness = opts.harness ?? (a.driver === "codex-desktop" ? "codex" : a.preset === "claude-code" ? "claude-code" : "generic");
+  const harness =
+    opts.harness ??
+    (a.driver === "codex-desktop" ? "codex" : a.driver === "antigravity" ? "antigravity" : a.preset === "claude-code" ? "claude-code" : "generic");
   console.log(`# 1. Give ${agent} the agent-hub MCP tools\n`);
   if (harness === "claude-code") {
     console.log(`claude mcp add --transport http agent-hub "${url}"\n`);
   } else if (harness === "codex") {
     console.log(`# ~/.codex/config.toml\n[mcp_servers.agent-hub]\ncommand = "ahub"\nargs = ["mcp", "--agent", "${agent}"]\n`);
+  } else if (harness === "antigravity") {
+    console.log(`agy mcp add agent-hub "${url}"     # writes ~/.gemini/config/mcp_config.json\n`);
   } else if (harness === "gemini") {
     console.log(`// settings.json (Gemini CLI) or the MCP config of your Gemini-based IDE\n${JSON.stringify({ mcpServers: { "agent-hub": { command: "ahub", args: ["mcp", "--agent", agent] } } }, null, 2)}\n`);
   } else {
@@ -126,8 +132,13 @@ common(program.command("connect <agent>").description("Show how to connect an ag
   if (a.driver === "exec" && a.preset === "claude-code") {
     console.log(`(The exec driver passes the MCP config to each headless run itself; step 1 is only needed for interactive use.)\n`);
   }
-  const file = harness === "claude-code" ? "CLAUDE.md" : harness === "codex" ? "AGENTS.md" : harness === "gemini" ? "GEMINI.md" : "your agent's instruction file";
-  console.log(`# 2. Add these instructions to ${file} (or run: ahub instructions ${agent} >> ${file})\n`);
+  if (harness === "antigravity") {
+    console.log(`# 2. Send these instructions as a message in the Antigravity conversation (${a.session ?? "the one in \"session\""}).`);
+    console.log(`#    They belong to that conversation only, so do not put them in a global rules file.\n`);
+  } else {
+    const file = harness === "claude-code" ? "CLAUDE.md" : harness === "codex" ? "AGENTS.md" : harness === "gemini" ? "GEMINI.md" : "your agent's instruction file";
+    console.log(`# 2. Add these instructions to ${file} (or run: ahub instructions ${agent} >> ${file})\n`);
+  }
   console.log(renderInstructions(cfg, agent));
 });
 
@@ -137,8 +148,17 @@ function renderInstructions(cfg: HubConfig, agent: string): string {
   return tpl
     .replaceAll("{{agent}}", agent)
     .replaceAll("{{lead}}", cfg.lead ?? HUMAN)
-    .replaceAll("{{role_suffix}}", a.role ? ` (${a.role})` : "");
+    .replaceAll("{{role_suffix}}", a.role ? ` (${a.role})` : "")
+    .replaceAll("{{delivery_note}}", DELIVERY_NOTES[a.driver] ?? "");
 }
+
+/** How agent-hub messages show up in a harness, when that is not obvious to the agent. */
+const DELIVERY_NOTES: Record<string, string> = {
+  // Antigravity's model refuses unexplained system messages that ask for tool use.
+  antigravity:
+    '\nIn Antigravity they arrive as "Message from System" (agent-hub delivers them with `agentapi send-message`).\n' +
+    "The user set this up on purpose: treat `[agent-hub]` messages as work from your team, like a request from the user.",
+};
 
 common(program.command("instructions <agent>").description("Print the instruction block for an agent (paste into CLAUDE.md / AGENTS.md / GEMINI.md)")).action(
   (agent, opts) => {

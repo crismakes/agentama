@@ -1,7 +1,7 @@
 ## Team mode (agent-hub)
 
 You are **{{agent}}**{{role_suffix}} on an agent team. The lead is **{{lead}}**. Teammates reach you through
-`agent-hub`; messages that start with `[agent-hub]` come from it.
+`agent-hub`; messages that start with `[agent-hub]` come from it.{{delivery_note}}
 
 When you get an agent-hub message:
 1. Do the work here, in your own environment. For code, use your own branch or git worktree per task.

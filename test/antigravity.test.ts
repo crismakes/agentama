@@ -1,0 +1,122 @@
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  agentapiError,
+  createAntigravityDriver,
+  discoverServer,
+  StatusTracker,
+  turnResult,
+  type AntigravityApi,
+  type Snapshot,
+  type Step,
+} from "../src/drivers/antigravity.js";
+import type { DriverContext, TurnResult } from "../src/drivers/types.js";
+
+// Real GetCascadeTrajectorySteps results (Antigravity 2.38.0), reduced to type/status/response.
+const STEPS: Record<string, Step[]> = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "antigravity-steps.json"), "utf8"));
+
+const snap = (status: string, stepCount: number, reason = "NO_TOOL_CALL"): Snapshot => ({
+  status: `CASCADE_RUN_STATUS_${status}`,
+  stepCount,
+  reason: `EXECUTOR_TERMINATION_REASON_${reason}`,
+});
+
+// Status sequences polled every 0.2-0.4 s from real Antigravity turns started with `agentapi send-message`.
+const TRACES = {
+  simple: [snap("IDLE", 2, "NO_TOOL_CALL"), snap("RUNNING", 2), snap("RUNNING", 3), snap("RUNNING", 4), snap("IDLE", 4)],
+  canceled: [snap("IDLE", 4), snap("RUNNING", 4), snap("IDLE", 6, "USER_CANCELED")],
+  // the reason field still says USER_CANCELED (previous turn) while the next turn runs
+  toolTurn: [snap("IDLE", 6, "USER_CANCELED"), snap("RUNNING", 6, "USER_CANCELED"), snap("RUNNING", 7, "USER_CANCELED"), snap("RUNNING", 8, "USER_CANCELED"), snap("IDLE", 8)],
+};
+
+const run = (trace: Snapshot[]) => {
+  const t = new StatusTracker();
+  return trace.flatMap((s) => t.observe(s));
+};
+
+describe("StatusTracker (real Antigravity status sequences)", () => {
+  it("reports start and end of a turn, and where the turn's steps begin", () => {
+    expect(run(TRACES.simple)).toEqual([{ kind: "started" }, { kind: "ended", fromStep: 2, reason: "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL" }]);
+    expect(run(TRACES.canceled)).toEqual([{ kind: "started" }, { kind: "ended", fromStep: 4, reason: "EXECUTOR_TERMINATION_REASON_USER_CANCELED" }]);
+    expect(run(TRACES.toolTurn)).toEqual([{ kind: "started" }, { kind: "ended", fromStep: 6, reason: "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL" }]);
+  });
+
+  it("catches a turn that started and ended between two polls", () => {
+    expect(run([snap("IDLE", 2), snap("IDLE", 4)])).toEqual([{ kind: "started" }, { kind: "ended", fromStep: 2, reason: "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL" }]);
+  });
+
+  it("says nothing while idle, and treats a conversation already running at start as a turn", () => {
+    expect(run([snap("IDLE", 4), snap("IDLE", 4)])).toEqual([]);
+    expect(run([snap("RUNNING", 77), snap("IDLE", 80)])).toEqual([{ kind: "started" }, { kind: "ended", fromStep: 76, reason: "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL" }]);
+  });
+});
+
+describe("turnResult (real Antigravity steps)", () => {
+  it("takes the last non-empty planner response as the output", () => {
+    expect(turnResult(STEPS.simple_turn, "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL")).toEqual({ output: "SENT-OK" });
+    const r = turnResult(STEPS.tool_turn, "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL");
+    expect(r.error).toBeUndefined();
+    expect(r.output).toMatch(/^I do not have a separate file-listing tool/);
+  });
+
+  it("marks a canceled turn as failed and keeps its partial output", () => {
+    const r = turnResult(STEPS.canceled_turn, "EXECUTOR_TERMINATION_REASON_USER_CANCELED");
+    expect(r.error).toBe("Antigravity turn canceled");
+    expect(r.output).toMatch(/^Throughout human history, bridges/);
+    // the step status alone is enough (e.g. when the summary has no reason)
+    expect(turnResult(STEPS.canceled_turn).error).toBe("Antigravity turn canceled");
+  });
+});
+
+describe("agentapi output", () => {
+  it("accepts a real success and reports real errors", () => {
+    expect(agentapiError(0, '{"response":{"sendMessage":{"recipientId":"x","content":"hi"}}}', "")).toBeUndefined();
+    // error with exit code 0, as agentapi prints it
+    expect(agentapiError(0, '{\n  "error": "ANTIGRAVITY_LS_ADDRESS is not set"\n}\n', "")).toBe("ANTIGRAVITY_LS_ADDRESS is not set");
+    expect(agentapiError(1, '{"response":{},"error":"--as-user can only be used by a sidecar, such as a scheduled automation"}', "")).toMatch(/sidecar/);
+    // agentapi sometimes echoes raw newlines inside JSON strings
+    expect(agentapiError(0, '{"response":{"sendMessage":{"content":"line1\nline2"}}}', "")).toBeUndefined();
+    expect(agentapiError(2, "", "boom")).toBe("boom");
+  });
+});
+
+describe("discoverServer", () => {
+  it("uses the discovery file of a live language server and skips stale ones", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agy-"));
+    mkdirSync(join(dir, "daemon"));
+    writeFileSync(join(dir, "daemon", "hub_111.json"), JSON.stringify({ pid: 999_999_999, httpPort: 111, csrfToken: "stale" }));
+    writeFileSync(join(dir, "daemon", "hub_222.json"), JSON.stringify({ pid: process.pid, httpsPort: 221, httpPort: 222, lsVersion: "2.38.0", csrfToken: "live" }));
+    expect(discoverServer(dir)).toEqual({ address: "127.0.0.1:222", token: "live" });
+    expect(discoverServer(join(dir, "nope"))).toBeUndefined();
+  });
+});
+
+describe("antigravity driver", () => {
+  it("sends, then reports the turn and its final answer from the polled status", async () => {
+    const snaps = [snap("IDLE", 2), snap("RUNNING", 3), snap("IDLE", 4)];
+    const sent: string[] = [];
+    const events: string[] = [];
+    const api: AntigravityApi = {
+      snapshot: async () => snaps.shift() ?? snap("IDLE", 4),
+      steps: async (_id, offset) => (offset === 2 ? STEPS.simple_turn : []),
+      send: async (id, text) => void sent.push(`${id}: ${text}`),
+    };
+    const ctx = {
+      agentId: "review",
+      config: { driver: "antigravity", session: "conv-1" },
+      getSession: () => "conv-1",
+      turnStarted: () => events.push("started"),
+      turnCompleted: (r?: TurnResult) => events.push(`completed ${JSON.stringify(r)}`),
+      log: () => {},
+    } as unknown as DriverContext;
+    const d = createAntigravityDriver(ctx, api);
+    await d.poll(); // baseline: idle
+    await d.send("[agent-hub] hello");
+    await d.poll();
+    await d.poll();
+    expect(sent).toEqual(["conv-1: [agent-hub] hello"]);
+    expect(events).toEqual(["started", 'completed {"output":"SENT-OK"}']);
+  });
+});
