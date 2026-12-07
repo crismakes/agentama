@@ -60,7 +60,7 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
         "",
         "How it works:",
         "- send(to, text) hands a task to another agent; it is delivered into that agent's conversation. Its answer comes back to you.",
-        "- to= is an agent name or a conversation id. Several at once: to=[a, b]; with together=true you get all answers in one message.",
+        "- to= is an agent name or a conversation id (any of that agent's conversations, also ones the user opened by hand). Several at once: to=[a, b]; with together=true you get all answers in one message.",
         "- A new task to Codex or Antigravity opens a new conversation there, in the folder of its current one (folder= to pick another).",
         "  To go on in a conversation it already has (a follow-up, a fix), send to=<that conversation id>: answers tell you which one.",
         "- When you get a task, answer with reply(task, text). If you just finish your turn, your final answer is sent back instead.",
@@ -90,8 +90,8 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
           .describe("Absolute path. Only for a task that opens a new conversation: work in this folder instead of the one the agent's current conversation is in."),
       },
     },
-    guard(({ to, text, together, for_task, folder }) => {
-      const tasks = hub.send({ from: agentId, to, text, together, parent: for_task, folder });
+    guard(async ({ to, text, together, for_task, folder }) => {
+      const tasks = await hub.sendAsync({ from: agentId, to, text, together, parent: for_task, folder });
       const me = hub.agentView(hub.agents.get(agentId)!);
       const how = me.pushes ? "It will be delivered here when it comes." : "Call wait to receive it.";
       return (

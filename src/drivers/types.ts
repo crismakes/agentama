@@ -53,6 +53,10 @@ export interface Driver {
   openConversation?(o: NewConversation): Promise<void>;
   /** The folder a conversation works in, if the app records one. */
   folderOf?(session: string): Promise<string | undefined>;
+  /** The app has a conversation with this id (e.g. one the user opened by hand). Best effort. */
+  hasConversation?(session: string): Promise<boolean>;
+  /** Conversations with a turn running right now, newest activity first. Best effort. */
+  runningConversations?(): Promise<string[]>;
   start?(): void;
   stop?(): void | Promise<void>;
 }

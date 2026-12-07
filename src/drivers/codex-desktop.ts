@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { codexThreadInfo } from "../discover.js";
+import { codexThreadInfo, codexThreadKnown, recentCodexThreads } from "../discover.js";
 import type { DriverFactory, TurnResult } from "./types.js";
 
 /**
@@ -154,6 +154,42 @@ export function findRollout(dir: string, threadId: string, depth = 0): string | 
     }
   }
   return undefined;
+}
+
+/** A turn is running in this rollout: its last turn event is a start. Reads only the end of the file. */
+export function rolloutTurnOpen(file: string, tailBytes = 256 * 1024): boolean {
+  let text: string;
+  try {
+    const size = statSync(file).size;
+    const start = Math.max(0, size - tailBytes);
+    const fd = openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(size - start);
+      readSync(fd, buf, 0, buf.length, start);
+      text = buf.toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+    if (start > 0) text = text.slice(text.indexOf("\n") + 1); // drop the cut-off first line
+  } catch {
+    return false;
+  }
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const ev = parseRolloutLine(lines[i]);
+    if (ev) return ev.kind === "started";
+  }
+  return false;
+}
+
+/** Codex threads with a turn running now, most recent activity first. */
+export function runningCodexThreads(codexHome: string, now = Date.now(), windowMs = 15 * 60_000): string[] {
+  return recentCodexThreads(codexHome, now - windowMs)
+    .filter((t) => {
+      const file = t.rollout ?? findRollout(join(codexHome, "sessions"), t.id);
+      return !!file && rolloutTurnOpen(file);
+    })
+    .map((t) => t.id);
 }
 
 /** Run a command; resolve with its stdout. */
@@ -312,6 +348,12 @@ export const codexDesktop: DriverFactory = (ctx) => {
     send,
     async folderOf(session) {
       return codexThreadInfo(codexHome, session).cwd;
+    },
+    async hasConversation(session) {
+      return !!codexThreadKnown(codexHome, session) || !!findRollout(join(codexHome, "sessions"), session);
+    },
+    async runningConversations() {
+      return runningCodexThreads(codexHome);
     },
     async openConversation({ text, intro, folder, title }) {
       const cur = ctx.getSession();

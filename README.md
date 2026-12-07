@@ -21,7 +21,8 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
 ```
 
 - **Every task knows both ends.** A task records who sent it and from which conversation, and who does it in which
-  conversation. You can address an agent by name or by its conversation id.
+  conversation. You can address an agent by name or by any of its conversation ids, also one the user opened by
+  hand in the app.
 - **Answers always come back.** The agent answers with `reply(task, text)`; if it just finishes its turn, its
   final answer is sent back instead. Several agents at once: each answer arrives as it is ready, or with
   `together: true` all of them in one message once every one is done.

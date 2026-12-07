@@ -116,6 +116,8 @@ export interface AntigravityApi {
   newConversation(text: string, title: string): Promise<string>;
   /** The workspace folder of a conversation, if it has one. */
   folderOf(conversationId: string): Promise<string | undefined>;
+  /** Top-level conversations with a turn running now, most recently changed first. */
+  running?(): Promise<string[]>;
 }
 
 interface Server {
@@ -282,6 +284,9 @@ export function realApi(cfg: { appDataDir: string; agentapi: string[] }): Antigr
     async folderOf(id) {
       return (await listConversations(cfg.appDataDir, rpc)).find((c) => c.id === id)?.workspace ?? undefined;
     },
+    async running() {
+      return (await listConversations(cfg.appDataDir, rpc)).filter((c) => RUNNING.has(c.status)).map((c) => c.id);
+    },
   };
 
   /** Run an agentapi subcommand against the running app; resolves with its stdout. */
@@ -392,6 +397,12 @@ export function createAntigravityDriver(ctx: DriverContext, api: AntigravityApi)
       void poll(); // agentapi returns once the turn is running
     },
     folderOf: (id: string) => api.folderOf(id),
+    async hasConversation(id: string) {
+      return !!(await api.snapshot(id).catch(() => undefined));
+    },
+    async runningConversations() {
+      return (await api.running?.()) ?? [];
+    },
     async openConversation({ text, intro, folder, title }: NewConversation) {
       const where = folder
         ? `\n\nWork in ${folder}. It is not attached to this conversation as a workspace: use that path, and cd there for commands.`

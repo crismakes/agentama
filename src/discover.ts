@@ -81,6 +81,43 @@ export function codexThreadInfo(home: string, id: string): { cwd?: string; model
   }
 }
 
+/** Whether Codex's state database has this thread; undefined when there is no database to ask. */
+export function codexThreadKnown(home: string, id: string): boolean | undefined {
+  const db = codexStateDb(home);
+  if (!db) return undefined;
+  try {
+    const conn = new DatabaseSync(db, { readOnly: true });
+    try {
+      return !!conn.prepare("SELECT 1 FROM threads WHERE id = ?").get(id);
+    } finally {
+      conn.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/** Codex threads active since `sinceMs`, most recent first, with their rollout files. Best effort. */
+export function recentCodexThreads(home: string, sinceMs: number, limit = 10): { id: string; rollout: string | null }[] {
+  const db = codexStateDb(home);
+  if (!db) return [];
+  try {
+    const conn = new DatabaseSync(db, { readOnly: true });
+    try {
+      const cols = new Set((conn.prepare("PRAGMA table_info(threads)").all() as any[]).map((c) => c.name));
+      if (!cols.has("updated_at_ms")) return [];
+      const rows = conn
+        .prepare(`SELECT id, ${cols.has("rollout_path") ? "rollout_path" : "NULL"} AS rollout FROM threads WHERE updated_at_ms >= ? ORDER BY updated_at_ms DESC LIMIT ?`)
+        .all(sinceMs, limit) as any[];
+      return rows.map((r) => ({ id: String(r.id), rollout: r.rollout ? String(r.rollout) : null }));
+    } finally {
+      conn.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
 export interface CodexThread {
   id: string;
   title: string;

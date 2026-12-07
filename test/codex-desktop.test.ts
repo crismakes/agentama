@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { parseRolloutLine, RolloutTracker, type RolloutEvent } from "../src/drivers/codex-desktop.js";
+import { parseRolloutLine, RolloutTracker, rolloutTurnOpen, runningCodexThreads, type RolloutEvent } from "../src/drivers/codex-desktop.js";
 
 // Sanitized records from real Codex Desktop rollouts (codex-cli 0.173.0-alpha.4.1): turn events keep their
 // real shape, other records are reduced to their type, ids and message text are replaced. It strings together
@@ -102,5 +104,44 @@ describe("RolloutTracker", () => {
     tracker.undelivered();
     tracker.tick(200_000);
     expect(calls).toEqual(["started"]);
+  });
+});
+
+describe("which Codex threads have a turn running", () => {
+  const started = JSON.stringify({ type: "event_msg", payload: { type: "task_started", turn_id: "t1" } });
+  const complete = JSON.stringify({ type: "event_msg", payload: { type: "task_complete", turn_id: "t1", last_agent_message: "done" } });
+  const other = JSON.stringify({ type: "response_item", payload: { type: "function_call" } });
+
+  function codexHome(threads: { id: string; lines: string[]; updatedAgoMs: number }[], now: number) {
+    const home = mkdtempSync(join(tmpdir(), "codex-home-"));
+    const db = new DatabaseSync(join(home, "state_5.sqlite"));
+    db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, updated_at_ms INTEGER, cwd TEXT)");
+    for (const t of threads) {
+      const file = join(home, `rollout-2026-12-07T00-00-00-${t.id}.jsonl`);
+      writeFileSync(file, t.lines.join("\n") + "\n");
+      db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?)").run(t.id, file, now - t.updatedAgoMs, "/tmp");
+    }
+    db.close();
+    return home;
+  }
+
+  it("reads the last turn event of each rollout", () => {
+    const home = codexHome([{ id: "open", lines: [started, other], updatedAgoMs: 0 }], 0);
+    expect(rolloutTurnOpen(join(home, "rollout-2026-12-07T00-00-00-open.jsonl"))).toBe(true);
+    expect(rolloutTurnOpen(join(home, "missing.jsonl"))).toBe(false);
+  });
+
+  it("lists recently active threads whose turn has not ended, newest first", () => {
+    const now = 10 * 60 * 60_000;
+    const home = codexHome(
+      [
+        { id: "idle", lines: [started, complete], updatedAgoMs: 1_000 },
+        { id: "busy-new", lines: [started, other], updatedAgoMs: 2_000 },
+        { id: "busy-old", lines: [complete, started], updatedAgoMs: 60_000 },
+        { id: "stale", lines: [started], updatedAgoMs: 5 * 60 * 60_000 },
+      ],
+      now,
+    );
+    expect(runningCodexThreads(home, now)).toEqual(["busy-new", "busy-old"]);
   });
 });

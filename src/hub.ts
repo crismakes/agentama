@@ -53,6 +53,8 @@ export interface SendInput {
   parent?: number | null;
   /** For a task that opens a new conversation: the folder to work in (default: that of the agent's current one). */
   folder?: string;
+  /** The sender's conversation, where the answers go (default: the one the hub follows for the sender). */
+  fromSession?: string;
 }
 
 export interface HubOptions {
@@ -79,6 +81,8 @@ export class Hub extends EventEmitter {
   private timer: NodeJS.Timeout | null = null;
   private started = false;
   private readonly maxItemChars: number;
+  /** Conversations an app said are its own (e.g. opened by hand), by id: the agent they belong to. */
+  private readonly foundSessions = new Map<string, string>();
 
   constructor(
     readonly config: HubConfig,
@@ -263,14 +267,62 @@ export class Hub extends EventEmitter {
     return this.resolveRef(ref).agent;
   }
 
-  /** An agent name, or one of an agent's conversations (its current one, or one agentama delivered into before). */
+  /**
+   * An agent name, or one of an agent's conversations: its current one, one agentama delivered into before, or one
+   * its app said is its own (see sendAsync).
+   */
   private resolveRef(ref: string): { agent: string; session: string | null } {
+    const found = this.tryResolveRef(ref);
+    if (found) return found;
+    throw new HubError(`No agent named or in conversation "${ref}". Agents: ${[...this.agents.keys()].join(", ")}`);
+  }
+
+  private tryResolveRef(ref: string): { agent: string; session: string | null } | undefined {
     const r = ref.replace(/^@/, "").trim();
     if (this.agents.has(r)) return { agent: r, session: null };
     for (const id of this.agents.keys()) if (this.sessionOf(id) === r) return { agent: id, session: r };
-    const owner = this.store.agentOfSession(r);
+    const owner = this.store.agentOfSession(r) ?? this.foundSessions.get(r);
     if (owner && this.agents.has(owner)) return { agent: owner, session: r };
-    throw new HubError(`No agent named or in conversation "${ref}". Agents: ${[...this.agents.keys()].join(", ")}`);
+    return undefined;
+  }
+
+  /** Ask the agents' apps whose conversation this is. The first agent whose app has it gets it. */
+  private async findSession(ref: string): Promise<void> {
+    const r = ref.replace(/^@/, "").trim();
+    if (!r || this.tryResolveRef(r)) return;
+    for (const rt of this.agents.values()) {
+      if (!rt.driver.capabilities.pushes || !rt.driver.hasConversation) continue;
+      const has = await rt.driver.hasConversation(r).catch(() => false);
+      if (has && this.agents.get(rt.id) === rt) {
+        this.foundSessions.set(r, rt.id);
+        this.log(`conversation ${r} belongs to ${rt.id}`);
+        return;
+      }
+    }
+  }
+
+  /**
+   * The conversation the sender is calling from, where its answers belong. The hub follows one conversation per
+   * agent, but the user may be talking to the agent in another one: the app knows which has a turn running.
+   */
+  private async callerSession(agentId: string): Promise<string | undefined> {
+    const rt = this.agents.get(agentId);
+    if (!rt?.driver.capabilities.pushes || !rt.driver.runningConversations) return undefined;
+    const running = await rt.driver.runningConversations().catch(() => [] as string[]);
+    const cur = this.sessionOf(agentId);
+    if (!running.length || (cur && running.includes(cur))) return undefined;
+    return running[0];
+  }
+
+  /**
+   * send() for calls from outside (MCP, HTTP): first asks the apps about conversation ids agentama has not seen,
+   * and which conversation the sender is calling from.
+   */
+  async sendAsync(input: SendInput): Promise<Task[]> {
+    const refs = (Array.isArray(input.to) ? input.to : [input.to]).map((x) => String(x ?? ""));
+    for (const r of refs) await this.findSession(r);
+    const fromSession = input.fromSession ?? (await this.callerSession(input.from));
+    return this.send(fromSession ? { ...input, fromSession } : input);
   }
 
   /** The agent's driver opens a new conversation for each new task. */
@@ -311,13 +363,18 @@ export class Hub extends EventEmitter {
     const to = [...targets.keys()];
     if (to.includes(from)) throw new HubError("You cannot send a task to yourself");
     const folder = input.folder?.trim() ? checkFolder(input.folder) : null;
+    const fromSession = input.fromSession?.trim() || this.sessionOf(from);
 
     let parent: Task | undefined;
     if (input.parent != null) {
       parent = this.store.task(input.parent);
       if (!parent || parent.to_agent !== from) throw new HubError(`Task #${input.parent} is not one of your tasks`);
     } else if (input.parent === undefined && from !== HUMAN) {
-      parent = this.store.tasksTo(from, "working").at(-1);
+      // A task being worked on in another conversation of the sender is about something else.
+      parent = this.store
+        .tasksTo(from, "working")
+        .filter((t) => !input.fromSession || t.to_session == null || t.to_session === fromSession)
+        .at(-1);
     }
     if (parent && this.depth(parent) + 1 > this.config.maxTaskDepth) {
       throw new HubError(
@@ -350,7 +407,7 @@ export class Hub extends EventEmitter {
           parent: parent?.id ?? null,
           batch,
           from_agent: from,
-          from_session: this.sessionOf(from),
+          from_session: fromSession,
           to_agent: agent,
           to_session: where.get(agent) ?? null,
           folder,

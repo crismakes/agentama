@@ -16,6 +16,13 @@ bar app shows the board and notifies the human.
 - **Answers always go back to the sender.** `reply(task, text)`, or — for a turn the hub started — the turn's final
   output. Several recipients: each answer as it comes, or `together` (one delivery once all are finished).
   This replaced "fallback relay is FYI by default", which left the asker without the answer.
+- **The sender's conversation is the one calling, not the one the hub follows (2026-12-07).** The owner may talk to
+  Codex or Antigravity in any conversation. On `send` (MCP/HTTP, `Hub.sendAsync`) the hub asks the sender's driver
+  which conversations have a turn running (`runningConversations`); if the followed one is not among them, the
+  newest running one is the sender's, and answers go there. Codex: threads active in the last 15 min whose rollout
+  ends in `task_started`; Antigravity: summaries with a RUNNING status. Ids the hub has not seen are looked up with
+  each push driver's `hasConversation` (Codex state db / rollout file, Antigravity `GetCascadeTrajectory`), so a
+  conversation the owner opened by hand can be addressed by id. Not yet tried with a live turn.
 - **Hand-offs keep the parent open.** `send` while working on task X makes a child of X; X is not closed by a turn end
   while a child is open. Depth is limited (`max_task_depth`) instead of a per-thread turn limit.
 - **One new task per turn for push agents,** so a turn's final output belongs to one task. Answers to the agent's

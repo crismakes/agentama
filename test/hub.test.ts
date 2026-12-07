@@ -12,9 +12,12 @@ const flush = () => new Promise((r) => setImmediate(r));
 function recorder(fail?: (agent: string) => string | undefined) {
   const sent: Record<string, string[]> = {};
   const ctxs: Record<string, DriverContext> = {};
+  /** What each agent's app knows: other conversations it has, and those with a turn running now. */
+  const apps: Record<string, { has: string[]; running: string[] }> = {};
   const factory: DriverFactory = (ctx) => {
     sent[ctx.agentId] = [];
     ctxs[ctx.agentId] = ctx;
+    const app = (apps[ctx.agentId] = { has: [], running: [] });
     return {
       capabilities: { pushes: true, detectsCompletion: true },
       async send(text) {
@@ -22,9 +25,15 @@ function recorder(fail?: (agent: string) => string | undefined) {
         if (err) throw new Error(err);
         sent[ctx.agentId].push(text);
       },
+      async hasConversation(id) {
+        return app.has.includes(id);
+      },
+      async runningConversations() {
+        return app.running;
+      },
     };
   };
-  return { sent, ctxs, factory };
+  return { sent, ctxs, apps, factory };
 }
 
 function setup(raw: any, opts: { fail?: (agent: string) => string | undefined; now?: () => number } = {}) {
@@ -192,6 +201,51 @@ describe("delivery", () => {
   });
 });
 
+describe("conversations agentama has not seen", () => {
+  it("finds a conversation the user opened by hand, by asking the apps", async () => {
+    const t = setup(trio);
+    t.apps.b.has.push("conv-b2");
+    expect(() => t.hub.send({ from: "a", to: "conv-b2", text: "x" })).toThrow(/No agent named or in conversation/);
+    const [x] = await t.hub.sendAsync({ from: "a", to: "conv-b2", text: "Review what you changed here" });
+    expect(x).toMatchObject({ to_agent: "b", to_session: "conv-b2" });
+    // Known from now on, also to plain send.
+    expect(t.hub.send({ from: "a", to: "conv-b2", text: "y" })[0].to_agent).toBe("b");
+  });
+
+  it("still rejects an id no app knows", async () => {
+    const t = setup(trio);
+    await expect(t.hub.sendAsync({ from: "a", to: "conv-zz", text: "x" })).rejects.toThrow(/No agent named or in conversation "conv-zz"/);
+  });
+});
+
+describe("the conversation a task is sent from", () => {
+  it("is the one with a turn running, when the user talks to the agent in another conversation", async () => {
+    const t = setup(trio);
+    t.apps.c.running.push("conv-c2");
+    const [x] = await t.hub.sendAsync({ from: "c", to: "b", text: "What did you change?" });
+    expect(x.from_session).toBe("conv-c2");
+  });
+
+  it("stays the followed one when that one is running", async () => {
+    const t = setup(trio);
+    t.apps.c.running.push("conv-c2", "conv-c");
+    const [x] = await t.hub.sendAsync({ from: "c", to: "b", text: "go" });
+    expect(x.from_session).toBe("conv-c");
+  });
+
+  it("does not hang a task from another conversation under the one being worked on", async () => {
+    const t = setup(trio);
+    const [first] = t.hub.send({ from: "a", to: "c", text: "Review the branch" });
+    await flush();
+    expect(t.store.task(first.id)!.status).toBe("working");
+    t.apps.c.running.push("conv-c2");
+    const [x] = await t.hub.sendAsync({ from: "c", to: "b", text: "Unrelated question" });
+    expect(x.parent).toBeNull();
+    const [y] = await t.hub.sendAsync({ from: "c", to: "b", text: "Part of the review", fromSession: "conv-c" });
+    expect(y.parent).toBe(first.id);
+  });
+});
+
 describe("pull agents and the human", () => {
   const team = { agents: { lead: { driver: "pull", app: "claude-code" }, b: { driver: "fake", session: "conv-b" } }, pull_notify_after_seconds: 0 };
 
@@ -342,8 +396,16 @@ describe("a new conversation per task", () => {
   /** A push driver that can open conversations: records them and ends turns by hand. */
   function opener(folders: Record<string, string> = {}) {
     const opened: { text: string; intro: string; folder?: string; title: string }[] = [];
+    /** What each agent's app knows: other conversations it has, and those with a turn running now. */
+    const apps: Record<string, { has: string[]; running: string[] }> = {};
     const factory: DriverFactory = (ctx) => ({
       capabilities: { pushes: true, detectsCompletion: true },
+      async hasConversation(id) {
+        return (apps[ctx.agentId]?.has ?? []).includes(id);
+      },
+      async runningConversations() {
+        return apps[ctx.agentId]?.running ?? [];
+      },
       async send(text) {
         (sentTo[ctx.agentId] ??= []).push(`${ctx.getSession()}: ${text}`);
       },
@@ -357,7 +419,7 @@ describe("a new conversation per task", () => {
       },
     });
     const sentTo: Record<string, string[]> = {};
-    return { opened, sentTo, factory };
+    return { opened, sentTo, apps, factory };
   }
 
   function setupOpen(agents: Record<string, any>, folders?: Record<string, string>) {
@@ -490,5 +552,23 @@ describe("a new conversation per task", () => {
     expect(t.store.task(t1.id)).toMatchObject({ status: "failed", result: "Could not open a new conversation of d: app not running" });
     expect(t.hub.agents.get("d")!.status).toBe("idle");
     expect(t.notes.some((n) => n.includes("could not start d"))).toBe(true);
+  });
+
+  it("delivers into a conversation the user opened by hand, and answers into the one the sender called from", async () => {
+    // e is talked to by the user in e-2 (not the conversation agentama follows); it asks about d's d-7.
+    const t = setupOpen({ ...team, e: { driver: "opener", app: "antigravity", session: "e-1" } });
+    t.apps.d = { has: ["d-7"], running: [] };
+    t.apps.e = { has: [], running: ["e-2"] };
+    const [x] = await t.hub.sendAsync({ from: "e", to: "d-7", text: "Which branch did you change?" });
+    expect(x).toMatchObject({ to_agent: "d", to_session: "d-7", from_session: "e-2" });
+    await flush();
+    expect(t.opened).toHaveLength(0);
+    expect(t.sentTo.d[0]).toMatch(/^d-7: \[agentama\]/);
+    expect(t.sentTo.d[0]).toContain("from e (Antigravity, conversation e-2)");
+    await endD(t.hub, "codex/share-copy-image in ~/.codex/worktrees/seven/share-copy-image");
+    await flush();
+    expect(t.hub.sessionOf("e")).toBe("e-2");
+    expect(t.sentTo.e[0]).toMatch(/^e-2: \[agentama\]/);
+    expect(t.sentTo.e[0]).toContain("codex/share-copy-image");
   });
 });

@@ -223,7 +223,7 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
       if (path === "/api/tasks" && req.method === "GET") return send(res, 200, { tasks: hub.store.listTasks(Number(u.searchParams.get("recent") ?? 100)) });
       if (path === "/api/tasks" && req.method === "POST") {
         const b = (await readBody(req)) ?? {};
-        const tasks = hub.send({ from: b.from ?? HUMAN, to: b.to, text: b.text, together: !!b.together, parent: b.parent, folder: b.folder || undefined });
+        const tasks = await hub.sendAsync({ from: b.from ?? HUMAN, to: b.to, text: b.text, together: !!b.together, parent: b.parent, folder: b.folder || undefined });
         return send(res, 200, { tasks });
       }
       const taskMatch = path.match(/^\/api\/tasks\/(\d+)(?:\/(reply|cancel))?$/);
