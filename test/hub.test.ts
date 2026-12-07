@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { normalizeConfig } from "../src/config.js";
 import { builtinDrivers } from "../src/drivers/index.js";
-import type { DriverFactory } from "../src/drivers/types.js";
+import type { DriverContext, DriverFactory } from "../src/drivers/types.js";
 import { Hub } from "../src/hub.js";
 import type { OsAdapter } from "../src/os.js";
 import { Store } from "../src/store.js";
@@ -9,15 +9,17 @@ import { Store } from "../src/store.js";
 const flush = () => new Promise((r) => setImmediate(r));
 
 /** A push driver that records deliveries; the test ends turns by hand. */
-function recorder() {
+function recorder(fail?: (agent: string) => string | undefined) {
   const sent: Record<string, string[]> = {};
-  const ctxs: Record<string, any> = {};
+  const ctxs: Record<string, DriverContext> = {};
   const factory: DriverFactory = (ctx) => {
     sent[ctx.agentId] = [];
     ctxs[ctx.agentId] = ctx;
     return {
       capabilities: { pushes: true, detectsCompletion: true },
       async send(text) {
+        const err = fail?.(ctx.agentId);
+        if (err) throw new Error(err);
         sent[ctx.agentId].push(text);
       },
     };
@@ -25,24 +27,27 @@ function recorder() {
   return { sent, ctxs, factory };
 }
 
-function setup(raw: any, extra: Partial<{ now: () => number }> = {}) {
-  const rec = recorder();
+function setup(raw: any, opts: { fail?: (agent: string) => string | undefined; now?: () => number } = {}) {
+  const rec = recorder(opts.fail);
   const notes: string[] = [];
   const os: OsAdapter = { notify: (t, b) => notes.push(`${t}: ${b}`), copy: () => {} };
   const store = new Store(":memory:");
-  const hub = new Hub(normalizeConfig(raw), store, { drivers: { ...builtinDrivers, fake: rec.factory }, os, hubUrl: "http://x", ...extra });
-  return { hub, store, ...rec, notes };
+  const h = new Hub(normalizeConfig(raw), store, { drivers: { ...builtinDrivers, fake: rec.factory }, os, hubUrl: "http://x", now: opts.now });
+  hub = h;
+  const end = async (agent: string, output?: string, error?: string) => {
+    rec.ctxs[agent].turnCompleted({ output, error });
+    await flush();
+  };
+  return { hub: h, store, ...rec, notes, end };
 }
 
-const team = {
-  lead: "lead",
+// a, b, c each live in their own app/conversation and can be woken by the hub.
+const trio = {
   agents: {
-    lead: { driver: "pull", role: "lead" },
-    dev: { driver: "fake", role: "developer" },
-    review: { driver: "fake", role: "reviewer" },
-    research: { driver: "fake" },
+    a: { driver: "fake", app: "claude-code", session: "conv-a" },
+    b: { driver: "fake", app: "codex", session: "conv-b", role: "developer" },
+    c: { driver: "fake", app: "antigravity", session: "conv-c", role: "reviewer" },
   },
-  groups: { workers: ["dev", "review"] },
 };
 
 let hub: Hub | undefined;
@@ -51,230 +56,439 @@ afterEach(async () => {
   hub = undefined;
 });
 
-describe("mentions and waking", () => {
-  it("wakes only mentioned agents and delivers the unread digest", async () => {
-    const t = setup(team);
-    hub = t.hub;
-    const r = t.hub.post({ author: "lead", title: "OCR", text: "Please implement OCR window", mention: ["dev"] });
-    expect(r.woke).toEqual(["dev"]);
+describe("a hands a task to b and c", () => {
+  it("delivers each answer to a as soon as it is ready", async () => {
+    const t = setup(trio);
+    const [tb, tc] = t.hub.send({ from: "a", to: ["b", "c"], text: "Check the login page" });
     await flush();
-    expect(t.sent.dev).toHaveLength(1);
-    expect(t.sent.dev[0]).toContain("Please implement OCR window");
-    expect(t.sent.dev[0]).toContain(`thread ${r.thread.id}`);
-    expect(t.sent.review).toHaveLength(0);
-    expect(t.hub.agentView(t.hub.agents.get("dev")!).status).toBe("busy");
+    expect(t.sent.b[0]).toContain(`Task #${tb.id} from a (Claude Code, conversation conv-a)`);
+    expect(t.sent.c[0]).toContain(`Task #${tc.id} from a`);
+
+    await t.end("b", "b: fixed in commit abc");
+    expect(t.sent.a).toHaveLength(1);
+    expect(t.sent.a[0]).toContain(`Reply to your task #${tb.id} from b (Codex, conversation conv-b)`);
+    expect(t.sent.a[0]).toContain("b: fixed in commit abc");
+
+    await t.end("a", "ok"); // a acted on b's answer
+    await t.end("c", "c: looks fine");
+    expect(t.sent.a).toHaveLength(2);
+    expect(t.sent.a[1]).toContain(`Reply to your task #${tc.id} from c`);
+    expect(t.sent.a[1]).toContain("c: looks fine");
+    expect(t.store.task(tb.id)).toMatchObject({ status: "done", result_auto: true, result_seen: true });
   });
 
-  it("expands @all (without the human) and groups, and excludes the author", () => {
-    const t = setup(team);
-    hub = t.hub;
-    expect(t.hub.resolveMentions(["all"], "lead").sort()).toEqual(["dev", "research", "review"]);
-    expect(t.hub.resolveMentions(["@workers"], "dev")).toEqual(["review"]);
-    expect(() => t.hub.resolveMentions(["nobody"], "lead")).toThrow(/Unknown mention/);
+  it("queues an answer while a is busy, and delivers it when a's turn ends", async () => {
+    const t = setup(trio);
+    t.hub.send({ from: "a", to: ["b", "c"], text: "go" });
+    await flush();
+    await t.end("b", "b done");
+    expect(t.sent.a).toHaveLength(1); // a is now busy with b's answer
+    await t.end("c", "c done");
+    expect(t.sent.a).toHaveLength(1);
+    await t.end("a", "thanks");
+    expect(t.sent.a).toHaveLength(2);
+    expect(t.sent.a[1]).toContain("c done");
   });
 
-  it("ignores @words that are not agents (e.g. emails, decorators)", () => {
-    const t = setup(team);
-    hub = t.hub;
-    const r = t.hub.post({ author: "human", text: "mail me at a@b.com, use @MainActor, ask @review" });
-    expect(r.message.mentions).toEqual(["review"]);
+  it("with together=true, delivers both answers in one message once both are in", async () => {
+    const t = setup(trio);
+    const [tb, tc] = t.hub.send({ from: "a", to: ["b", "c"], text: "Review independently", together: true });
+    await flush();
+    await t.end("b", "b's view");
+    expect(t.sent.a).toHaveLength(0);
+    await t.end("c", "c's view");
+    expect(t.sent.a).toHaveLength(1);
+    expect(t.sent.a[0]).toContain(`All 2 replies to the tasks you sent together (#${tb.id}, #${tc.id})`);
+    expect(t.sent.a[0]).toContain("b's view");
+    expect(t.sent.a[0]).toContain("c's view");
   });
 
-  it("notify mode wakes nobody, but the message arrives with the next wake", async () => {
-    const t = setup(team);
-    hub = t.hub;
-    const th = t.hub.post({ author: "lead", text: "API renamed to recognize()", mention: ["dev"], mode: "notify" });
-    expect(th.woke).toEqual([]);
+  it("uses an explicit reply over the turn's final output", async () => {
+    const t = setup(trio);
+    const [tb] = t.hub.send({ from: "a", to: "b", text: "go" });
     await flush();
-    expect(t.sent.dev).toHaveLength(0);
-    t.hub.post({ author: "lead", thread: th.thread.id, text: "now go", mention: ["dev"] });
-    await flush();
-    expect(t.sent.dev).toHaveLength(1);
-    expect(t.sent.dev[0]).toContain("API renamed");
-    expect(t.sent.dev[0]).toContain("now go");
-  });
-
-  it("queues messages for a busy agent and delivers them when its turn ends", async () => {
-    const t = setup(team);
-    hub = t.hub;
-    const a = t.hub.post({ author: "lead", text: "task one", mention: ["dev"] });
-    await flush();
-    t.hub.post({ author: "review", thread: a.thread.id, text: "also check X", mention: ["dev"] });
-    await flush();
-    expect(t.sent.dev).toHaveLength(1);
-    t.hub.post({ author: "dev", thread: a.thread.id, text: "done with one", mention: ["lead"] });
-    t.ctxs.dev.turnCompleted({ output: "ignored, dev posted" });
-    await flush();
-    expect(t.sent.dev).toHaveLength(2);
-    expect(t.sent.dev[1]).toContain("also check X");
-    expect(t.sent.dev[1]).not.toContain("#1 lead");
-  });
-
-  it("records a silent agent's final output as FYI without waking anyone", async () => {
-    const t = setup(team);
-    hub = t.hub;
-    const a = t.hub.post({ author: "review", text: "can you look", mention: ["dev"] });
-    await flush();
-    t.ctxs.dev.turnCompleted({ output: "Nothing for me yet, ending turn." });
-    await flush();
-    const auto = t.store.messages(a.thread.id).find((m) => m.kind === "auto")!;
-    expect(auto.author).toBe("dev");
-    expect(auto.mode).toBe("notify");
-    expect(t.sent.review).toHaveLength(0);
-  });
-
-  it("relay_output: wake turns a silent agent's output into a real reply", async () => {
-    const t = setup({ ...team, agents: { ...team.agents, dev: { driver: "fake", relay_output: "wake" } } });
-    hub = t.hub;
-    t.hub.post({ author: "review", text: "can you look", mention: ["dev"] });
-    await flush();
-    t.ctxs.dev.turnCompleted({ output: "Looked. Two issues: A, B." });
-    await flush();
-    expect(t.sent.review.at(-1)).toContain("Two issues");
-  });
-
-  it("an @name inside an agent's text wakes nobody; the human's does", () => {
-    const t = setup(team);
-    hub = t.hub;
-    const a = t.hub.post({ author: "lead", text: "do X, then ask @review to check it", mention: ["dev"] });
-    expect(a.woke).toEqual(["dev"]);
-    const h = t.hub.post({ author: "human", text: "@review take a look too" });
-    expect(h.woke).toEqual(["review"]);
-  });
-
-  it("CONCLUSION: routes to the lead automatically", () => {
-    const t = setup(team);
-    hub = t.hub;
-    const r = t.hub.post({ author: "review", text: "CONCLUSION: ship it after fixing B", mention: ["dev"] });
-    expect(r.message.mentions.sort()).toEqual(["dev", "lead"]);
+    t.hub.reply("b", tb.id, "the real answer");
+    await t.end("b", "chatty final output");
+    expect(t.store.task(tb.id)).toMatchObject({ status: "done", result: "the real answer", result_auto: false });
+    expect(t.sent.a).toHaveLength(1);
+    expect(t.sent.a[0]).toContain("the real answer");
+    expect(t.sent.a[0]).not.toContain("chatty");
   });
 });
 
-describe("pull agents and wait()", () => {
-  it("resolves a waiting lead as soon as it is mentioned", async () => {
-    const t = setup(team);
-    hub = t.hub;
-    const p = t.hub.wait("lead", 5000);
-    expect(t.hub.agentView(t.hub.agents.get("lead")!).status).toBe("listening");
-    t.hub.post({ author: "dev", text: "finished, see branch ocr", mention: ["lead"] });
-    const text = await p;
-    expect(text).toContain("finished, see branch ocr");
-    expect(t.hub.unread("lead")).toHaveLength(0);
+describe("tasks handed on", () => {
+  it("keeps b's task open while b waits for c, then answers it with b's next turn", async () => {
+    const t = setup(trio);
+    const [t1] = t.hub.send({ from: "a", to: "b", text: "Ship the feature" });
+    await flush();
+    const [t2] = t.hub.send({ from: "b", to: "c", text: "Review my branch" }); // b, mid-turn
+    expect(t2.parent).toBe(t1.id);
+    await t.end("b", "sent it to review");
+    expect(t.store.task(t1.id)!.status).toBe("working");
+    expect(t.sent.a).toHaveLength(0);
+
+    await t.end("c", "LGTM");
+    expect(t.sent.b[1]).toContain(`Reply to your task #${t2.id} from c`);
+    await t.end("b", "Shipped, reviewed by c");
+    expect(t.store.task(t1.id)).toMatchObject({ status: "done", result: "Shipped, reviewed by c" });
+    expect(t.sent.a[0]).toContain("Shipped, reviewed by c");
   });
 
-  it("returns immediately if something is already pending, and null on timeout", async () => {
-    const t = setup(team);
-    hub = t.hub;
-    expect(await t.hub.wait("lead", 20)).toBeNull();
-    t.hub.post({ author: "dev", text: "hi", mention: ["lead"] });
+  it("refuses chains deeper than max_task_depth", async () => {
+    const t = setup({ ...trio, max_task_depth: 1 });
+    t.hub.send({ from: "a", to: "b", text: "1" });
     await flush();
-    expect(await t.hub.wait("lead", 1000)).toContain("hi");
+    t.hub.send({ from: "b", to: "c", text: "2" });
+    await flush();
+    expect(() => t.hub.send({ from: "c", to: "a", text: "3" })).toThrow(/Too many hand-offs/);
   });
 
-  it("an aborted wait does not swallow later messages", async () => {
-    const t = setup(team);
-    hub = t.hub;
-    const ac = new AbortController();
-    const p = t.hub.wait("lead", 5000, ac.signal);
-    ac.abort();
-    expect(await p).toBeNull();
-    t.hub.post({ author: "dev", text: "later", mention: ["lead"] });
+  it("does not close tasks when the user starts a turn in the app", async () => {
+    const t = setup(trio);
+    const [t1] = t.hub.send({ from: "a", to: "b", text: "go" });
     await flush();
-    expect(await t.hub.wait("lead", 1000)).toContain("later");
-  });
-
-  it("notifies the human when a pull agent leaves a wake unread", async () => {
-    let now = 1_000_000;
-    const t = setup({ ...team, pull_notify_after_seconds: 30 }, { now: () => now });
-    hub = t.hub;
-    t.hub.post({ author: "dev", text: "need a decision", mention: ["lead"] });
-    await flush();
-    t.hub.tick();
-    expect(t.notes.some((n) => n.includes("lead has unread"))).toBe(false);
-    now += 31_000;
-    t.hub.tick();
-    expect(t.notes.some((n) => n.includes("lead has unread"))).toBe(true);
+    t.hub.send({ from: "b", to: "c", text: "help" });
+    await t.end("b", "waiting for c");
+    t.ctxs.b.turnStarted(); // the user types in b's app
+    await t.end("b", "chat with the user");
+    expect(t.store.task(t1.id)!.status).toBe("working");
   });
 });
 
-describe("parallel rounds", () => {
-  it("hides submissions until everyone is in, then sends all answers to the requester", async () => {
-    const t = setup(team);
-    hub = t.hub;
-    const r = t.hub.post({ author: "lead", text: "Vision or Tesseract? Investigate independently.", mention: ["dev", "review"], mode: "parallel" });
-    expect(r.round!.targets.sort()).toEqual(["dev", "review"]);
+describe("delivery", () => {
+  it("gives a push agent one new task per turn", async () => {
+    const t = setup(trio);
+    const [x, y] = [t.hub.send({ from: "a", to: "b", text: "first" })[0], t.hub.send({ from: "c", to: "b", text: "second" })[0]];
     await flush();
-    expect(t.sent.dev[0]).toContain("PARALLEL TASK");
-
-    t.hub.submit("dev", r.thread.id, "Vision: native, fast");
-    expect(t.hub.read("review", r.thread.id).messages.some((m) => m.text.includes("Vision: native"))).toBe(false);
-    expect(t.hub.read("lead", r.thread.id).messages.some((m) => m.text.includes("Vision: native"))).toBe(false);
-
-    const res = t.hub.submit("review", r.thread.id, "Tesseract: more languages");
-    expect(res.closed).toBe(true);
-    const lead = await t.hub.wait("lead", 1000);
-    expect(lead).toContain("2/2 submitted");
-    expect(lead).toContain("Vision: native");
-    expect(lead).toContain("Tesseract: more languages");
-    expect(() => t.hub.submit("dev", r.thread.id, "again")).toThrow(/No open parallel round/);
+    expect(t.sent.b).toHaveLength(1);
+    expect(t.sent.b[0]).toContain(`Task #${x.id}`);
+    await t.end("b", "first done");
+    expect(t.sent.b[1]).toContain(`Task #${y.id}`);
+    expect(t.store.task(x.id)!.result).toBe("first done");
   });
 
-  it("closes at the deadline with whatever arrived", async () => {
-    let now = 5_000_000;
+  it("says where a message comes from, so the agent can tell it from the user", async () => {
+    const t = setup(trio);
+    t.hub.send({ from: "a", to: "conv-c", text: "by conversation id" });
+    await flush();
+    expect(t.sent.c[0]).toMatch(/^\[agentama\] For c \(reviewer\)\. This comes from other agents through agentama, not from the user typing here\./);
+    expect(t.sent.c[0]).toContain("from a (Claude Code, conversation conv-a)");
+    expect(t.sent.c[0]).toContain("reply(task=1");
+  });
+
+  it("fails a task it cannot deliver, and tells the sender", async () => {
+    const t = setup(trio, { fail: (agent) => (agent === "b" ? "Antigravity is not running" : undefined) });
+    const [tb] = t.hub.send({ from: "a", to: "b", text: "go" });
+    await flush();
+    await flush();
+    expect(t.store.task(tb.id)).toMatchObject({ status: "failed", result: "Could not deliver to b: Antigravity is not running" });
+    expect(t.sent.a[0]).toContain(`Your task failed: #${tb.id}`);
+  });
+
+  it("rejects unknown recipients and sending to yourself", () => {
+    const t = setup(trio);
+    expect(() => t.hub.send({ from: "a", to: "nobody", text: "x" })).toThrow(/No agent named or in conversation "nobody"/);
+    expect(() => t.hub.send({ from: "a", to: "conv-a", text: "x" })).toThrow(/yourself/);
+  });
+});
+
+describe("pull agents and the human", () => {
+  const team = { agents: { lead: { driver: "pull", app: "claude-code" }, b: { driver: "fake", session: "conv-b" } }, pull_notify_after_seconds: 0 };
+
+  it("a pull agent sends, then gets the answer from wait", async () => {
+    const t = setup(team);
+    t.hub.send({ from: "lead", to: "b", text: "go" });
+    await flush();
+    const got = t.hub.wait("lead", 5000);
+    await t.end("b", "done by b");
+    expect(await got).toContain("done by b");
+  });
+
+  it("a pull agent gets tasks from wait and answers them with reply", async () => {
+    const t = setup(team);
+    const [x] = t.hub.send({ from: "b", to: "lead", text: "Please decide" });
+    expect(await t.hub.wait("lead", 1000)).toContain(`Task #${x.id} from b`);
+    t.hub.reply("lead", x.id, "Decided: yes");
+    await flush();
+    expect(t.sent.b[0]).toContain("Decided: yes");
+  });
+
+  it("nudges the human when a pull agent leaves something waiting", async () => {
+    let now = 1000;
     const t = setup(team, { now: () => now });
-    hub = t.hub;
-    const r = t.hub.post({ author: "lead", text: "quick poll", mention: ["dev", "review"], mode: "parallel", deadlineMinutes: 10 });
-    t.hub.submit("dev", r.thread.id, "A");
-    now += 11 * 60_000;
+    t.hub.send({ from: "b", to: "lead", text: "x" });
     t.hub.tick();
-    const msg = await t.hub.wait("lead", 1000);
-    expect(msg).toContain("1/2 submitted, missing: review");
+    now += 1000;
+    t.hub.tick();
+    expect(t.notes.some((n) => n.includes("lead has something waiting"))).toBe(true);
+  });
+
+  it("the human sends tasks and is notified of answers; agents can ask the human", async () => {
+    const t = setup(team);
+    const [x] = t.hub.send({ from: "human", to: "b", text: "Fix it" });
+    await flush();
+    await t.end("b", "Fixed");
+    expect(t.notes.some((n) => n.startsWith("agentama: b replied") && n.includes(`#${x.id}`))).toBe(true);
+    expect(t.store.task(x.id)!.result_seen).toBe(true);
+
+    const [q] = t.hub.send({ from: "b", to: "human", text: "Ship now or wait?" });
+    await flush();
+    expect(t.notes.some((n) => n.startsWith("agentama: b asks you"))).toBe(true);
+    expect(t.store.task(q.id)!.status).toBe("working");
+    t.hub.reply("human", q.id, "Ship");
+    await flush();
+    await t.end("b", "Shipping");
+    expect(t.sent.b.at(-1)).toContain("Ship");
+  });
+
+  it("cancels a task and tells the sender", async () => {
+    const t = setup(trio);
+    const [x] = t.hub.send({ from: "a", to: "b", text: "go" });
+    await flush();
+    t.hub.cancel(x.id);
+    await t.end("b", "too late");
+    expect(t.store.task(x.id)).toMatchObject({ status: "canceled", result: "Canceled by human." });
+    expect(t.sent.a[0]).toContain(`Your task was canceled: #${x.id}`);
   });
 });
 
-describe("guards", () => {
-  it("stops waking agents after the turn limit until the human speaks", async () => {
-    const t = setup({ ...team, max_agent_turns: 3 });
-    hub = t.hub;
-    const a = t.hub.post({ author: "human", text: "discuss @dev @review" });
-    const th = a.thread.id;
-    t.hub.post({ author: "dev", thread: th, text: "1", mention: ["review"] });
-    t.hub.post({ author: "review", thread: th, text: "2", mention: ["dev"] });
-    t.hub.post({ author: "dev", thread: th, text: "3", mention: ["review"] });
-    const over = t.hub.post({ author: "review", thread: th, text: "4", mention: ["dev"] });
-    expect(over.woke).toEqual([]);
+describe("attention", () => {
+  it("shows what an agent's app waits for, until the turn ends", async () => {
+    const t = setup(trio);
+    t.hub.send({ from: "a", to: "c", text: "go" });
     await flush();
-    expect(t.store.messages(th).some((m) => m.author === "hub" && m.text.includes("Turn limit"))).toBe(true);
-    const again = t.hub.post({ author: "human", thread: th, text: "keep going @dev" });
-    expect(again.woke).toEqual(["dev"]);
+    t.ctxs.c.attention?.("approve mcp agentama/whoami in Antigravity");
+    expect(t.hub.agentView(t.hub.agents.get("c")!).attention).toBe("approve mcp agentama/whoami in Antigravity");
+    await t.end("c", "done");
+    expect(t.hub.agentView(t.hub.agents.get("c")!).attention).toBeNull();
   });
 
-  it("alerts the human when an agent stays busy too long", async () => {
+  it("alerts when an agent stays busy too long", async () => {
     let now = 0;
-    const t = setup({ ...team, stale_after_minutes: 5 }, { now: () => now });
-    hub = t.hub;
-    t.hub.post({ author: "lead", text: "go", mention: ["dev"] });
+    const t = setup({ ...trio, stale_after_minutes: 1 }, { now: () => now });
+    t.hub.send({ from: "a", to: "b", text: "go" });
     await flush();
-    now += 6 * 60_000;
+    now = 61_000;
     t.hub.tick();
-    expect(t.notes.some((n) => n.includes("dev may be stuck"))).toBe(true);
+    expect(t.notes.some((n) => n.includes("b may be stuck"))).toBe(true);
   });
+});
 
-  it("a manual agent's turn ends when it replies", async () => {
-    const t = setup({ ...team, agents: { ...team.agents, review: { driver: "manual" } } });
-    hub = t.hub;
-    const a = t.hub.post({ author: "lead", text: "review please", mention: ["review"] });
+describe("after the hub restarts", () => {
+  it("answers an app agent's open task with its next turn end, and fails a headless run that died", async () => {
+    const store = new Store(":memory:");
+    const rec = recorder();
+    const raw = {
+      agents: {
+        a: { driver: "fake", session: "conv-a" },
+        app: { driver: "fake", session: "conv-app" },
+        cli: { driver: "exec", command: ["true"] },
+      },
+    };
+    const make = () =>
+      new Hub(normalizeConfig(raw), store, { drivers: { ...builtinDrivers, fake: rec.factory }, os: { notify() {}, copy() {} }, hubUrl: "http://x" });
+    const first = make();
+    const [ta, tc] = [first.send({ from: "a", to: "app", text: "x" })[0], first.send({ from: "a", to: "cli", text: "y" })[0]];
+    store.markDelivered(ta.id, 1);
+    store.markDelivered(tc.id, 1);
+
+    const second = make(); // a new process, same database
+    hub = second;
+    second.start(60_000);
     await flush();
-    expect(t.hub.agentView(t.hub.agents.get("review")!).status).toBe("busy");
-    t.hub.post({ author: "review", thread: a.thread.id, text: "LGTM", mention: ["lead"] });
-    expect(t.hub.agentView(t.hub.agents.get("review")!).status).toBe("idle");
+    expect(store.task(tc.id)).toMatchObject({ status: "failed", result: "agentama restarted while cli was working on this; send it again." });
+    rec.ctxs.app.turnStarted(); // the driver sees the turn still running in the app
+    rec.ctxs.app.turnCompleted({ output: "finished after the restart" });
+    await flush();
+    expect(store.task(ta.id)).toMatchObject({ status: "done", result: "finished after the restart" });
   });
 
-  it("rejects unknown authors, threads and empty text", () => {
-    const t = setup(team);
-    hub = t.hub;
-    expect(() => t.hub.post({ author: "ghost", text: "x" })).toThrow(/Unknown agent/);
-    expect(() => t.hub.post({ author: "dev", thread: "t99", text: "x" })).toThrow(/Unknown thread/);
-    expect(() => t.hub.post({ author: "dev", text: "  " })).toThrow(/required/);
+  it("still knows which agents have connected over MCP", () => {
+    const store = new Store(":memory:");
+    const raw = { agents: { a: { driver: "fake", session: "conv-a" }, b: { driver: "fake", session: "conv-b" } } };
+    const make = () =>
+      new Hub(normalizeConfig(raw), store, { drivers: { ...builtinDrivers, fake: recorder().factory }, os: { notify() {}, copy() {} }, hubUrl: "http://x" });
+    const first = make();
+    first.markSeen("a");
+    const seen = first.agentView(first.agents.get("a")!).mcpSeenAt;
+    expect(seen).toEqual(expect.any(Number));
+
+    const second = make(); // a new process, same database
+    expect(second.agentView(second.agents.get("a")!).mcpSeenAt).toBe(seen);
+    expect(second.agentView(second.agents.get("b")!).mcpSeenAt).toBeNull();
+  });
+});
+
+describe("the database", () => {
+  it("adds mcp_seen_at to an agent_state table from an older version", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const file = join(mkdtempSync(join(tmpdir(), "agentama-db-")), "hub.db");
+    const old = new DatabaseSync(file);
+    old.exec("CREATE TABLE agent_state(agent_id TEXT PRIMARY KEY, session TEXT); INSERT INTO agent_state VALUES('a', 'conv-a');");
+    old.close();
+    const store = new Store(file);
+    expect(store.session("a")).toBe("conv-a");
+    expect(store.mcpSeenAt("a")).toBeNull();
+    store.setMcpSeenAt("a", 123);
+    expect(store.mcpSeenAt("a")).toBe(123);
+    expect(store.session("a")).toBe("conv-a");
+  });
+});
+
+describe("a new conversation per task", () => {
+  /** A push driver that can open conversations: records them and ends turns by hand. */
+  function opener(folders: Record<string, string> = {}) {
+    const opened: { text: string; intro: string; folder?: string; title: string }[] = [];
+    const factory: DriverFactory = (ctx) => ({
+      capabilities: { pushes: true, detectsCompletion: true },
+      async send(text) {
+        (sentTo[ctx.agentId] ??= []).push(`${ctx.getSession()}: ${text}`);
+      },
+      async folderOf(s) {
+        return folders[s];
+      },
+      async openConversation(o) {
+        if (o.title.includes("FAIL")) throw new Error("app not running");
+        opened.push(o);
+        ctx.setSession(`new-${opened.length}`);
+      },
+    });
+    const sentTo: Record<string, string[]> = {};
+    return { opened, sentTo, factory };
+  }
+
+  function setupOpen(agents: Record<string, any>, folders?: Record<string, string>) {
+    const op = opener(folders);
+    const rec = recorder();
+    const notes: string[] = [];
+    const store = new Store(":memory:");
+    const h = new Hub(normalizeConfig({ agents }), store, {
+      drivers: { ...builtinDrivers, fake: rec.factory, opener: op.factory },
+      os: { notify: (t, b) => notes.push(`${t}: ${b}`), copy: () => {} },
+      hubUrl: "http://x",
+      intro: (id) => `## agentama for ${id}`,
+    });
+    hub = h;
+    const end = async (agent: string, output?: string) => {
+      rec.ctxs[agent].turnCompleted({ output });
+      await flush();
+    };
+    return { hub: h, store, ...op, sent: rec.sent, ctxs: rec.ctxs, notes, end };
+  }
+
+  const team = {
+    a: { driver: "fake", session: "conv-a" },
+    b: { driver: "fake", session: "conv-b" },
+    d: { driver: "opener", app: "codex", session: "d-1" },
+  };
+
+  // The opener driver's turn ends come through the hub directly.
+  const endD = async (h: Hub, output?: string) => {
+    h.turnCompleted("d", { output });
+    await flush();
+  };
+
+  it("opens one for each new task, in the folder of the current one, starting with the agent's instructions", async () => {
+    const t = setupOpen(team, { "d-1": "/work/app" });
+    const [t1] = t.hub.send({ from: "a", to: "d", text: "Build the OCR window" });
+    expect(t1.to_session).toBeNull();
+    await flush();
+    await flush();
+    expect(t.opened).toHaveLength(1);
+    expect(t.opened[0]).toMatchObject({ intro: "## agentama for d", folder: "/work/app", title: `agentama #${t1.id} Build the OCR window` });
+    expect(t.opened[0].text).toContain(`Task #${t1.id} from a`);
+    expect(t.hub.sessionOf("d")).toBe("new-1");
+    expect(t.store.task(t1.id)!.to_session).toBe("new-1");
+
+    await endD(t.hub, "done: branch feat/ocr");
+    expect(t.sent.a[0]).toContain(`Reply to your task #${t1.id} from d (Codex, conversation new-1)`);
+
+    t.hub.send({ from: "a", to: "d", text: "Something else" });
+    await flush();
+    await flush();
+    expect(t.opened).toHaveLength(2);
+    expect(t.hub.sessionOf("d")).toBe("new-2");
+  });
+
+  it("goes on in a conversation when sent to its id, moving back to it once the current one is free", async () => {
+    const t = setupOpen(team);
+    t.hub.send({ from: "a", to: "d", text: "first" });
+    await flush();
+    await flush();
+    await endD(t.hub, "ok");
+    const [t2] = t.hub.send({ from: "a", to: "new-1", text: "a follow-up" });
+    expect(t2).toMatchObject({ to_agent: "d", to_session: "new-1" });
+    await flush();
+    expect(t.opened).toHaveLength(1);
+    expect(t.sentTo.d.at(-1)).toContain("new-1: [agentama]");
+    await endD(t.hub, "ok");
+    t.hub.send({ from: "a", to: "d", text: "new thing" });
+    await flush();
+    await flush();
+    await endD(t.hub, "ok");
+    t.hub.send({ from: "a", to: "new-1", text: "back to the first" });
+    await flush();
+    expect(t.hub.sessionOf("d")).toBe("new-1");
+    expect(t.sentTo.d.at(-1)).toContain("back to the first");
+  });
+
+  it("hands work back into the conversation the task is in, and holds new tasks until that work is done", async () => {
+    const t = setupOpen(team);
+    const [t1] = t.hub.send({ from: "a", to: "d", text: "implement" });
+    await flush();
+    await flush();
+    const [toB] = t.hub.send({ from: "d", to: "b", text: "review it" }); // child of t1
+    expect(toB).toMatchObject({ parent: t1.id, from_session: "new-1" });
+    await endD(t.hub, "sent to review"); // t1 stays open: its child is open
+    const [t3] = t.hub.send({ from: "a", to: "d", text: "unrelated" });
+    await flush();
+    expect(t.opened).toHaveLength(1); // waits: new-1 has open work
+
+    const [back] = t.hub.send({ from: "b", to: "d", text: "fix the null check" }); // b hands back, child of toB
+    expect(back).toMatchObject({ to_session: "new-1" });
+    await flush();
+    expect(t.sentTo.d.at(-1)).toContain(`new-1: [agentama]`);
+    expect(t.sentTo.d.at(-1)).toContain("fix the null check");
+    await endD(t.hub, "fixed");
+    await t.end("b", "approved");
+    await flush();
+    expect(t.sentTo.d.at(-1)).toContain("approved");
+    await endD(t.hub, "all done");
+    expect(t.store.task(t1.id)!.status).toBe("done");
+    await flush();
+    expect(t.opened).toHaveLength(2);
+    expect(t.opened[1].text).toContain(`Task #${t3.id}`);
+  });
+
+  it("takes a folder for a task that opens a new conversation, and refuses it otherwise", async () => {
+    const { tmpdir } = await import("node:os");
+    const t = setupOpen({ ...team, e: { driver: "opener", session: "e-1", new_conversations: false } });
+    t.hub.send({ from: "a", to: "d", text: "elsewhere", folder: tmpdir() });
+    await flush();
+    await flush();
+    expect(t.opened[0].folder).toBe(tmpdir());
+    expect(() => t.hub.send({ from: "a", to: "new-1", text: "x", folder: tmpdir() })).toThrow(/only applies to a task that opens a new conversation/);
+    expect(() => t.hub.send({ from: "a", to: "b", text: "x", folder: tmpdir() })).toThrow(/cannot open new conversations/);
+    expect(() => t.hub.send({ from: "a", to: "d", text: "x", folder: "relative/dir" })).toThrow(/absolute/);
+    expect(() => t.hub.send({ from: "a", to: "d", text: "x", folder: "/no/such/dir" })).toThrow(/No such folder/);
+
+    const [te] = t.hub.send({ from: "a", to: "e", text: "same conversation as always" });
+    expect(te.to_session).toBe("e-1");
+    await flush();
+    expect(t.sentTo.e[0]).toContain("e-1: [agentama]");
+  });
+
+  it("fails the task and tells the sender when the conversation cannot be opened", async () => {
+    const t = setupOpen(team);
+    const [t1] = t.hub.send({ from: "a", to: "d", text: "FAIL please" });
+    await flush();
+    await flush();
+    await flush();
+    expect(t.store.task(t1.id)).toMatchObject({ status: "failed", result: "Could not open a new conversation of d: app not running" });
+    expect(t.hub.agents.get("d")!.status).toBe("idle");
+    expect(t.notes.some((n) => n.includes("could not start d"))).toBe(true);
   });
 });

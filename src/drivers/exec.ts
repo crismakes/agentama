@@ -20,7 +20,7 @@ export const PRESETS: Record<string, Preset> = {
     "--mcp-config",
     "{mcp_config}",
     "--allowedTools",
-    "mcp__agent-hub",
+    "mcp__agentama",
     ...(session ? ["--resume", session] : []),
   ],
 };
@@ -46,7 +46,7 @@ export const exec: DriverFactory = (ctx) => {
         hub_url: ctx.hubUrl,
         agent: ctx.agentId,
         mcp_url: mcpUrl,
-        mcp_config: JSON.stringify({ mcpServers: { "agent-hub": { type: "http", url: mcpUrl } } }),
+        mcp_config: JSON.stringify({ mcpServers: { agentama: { type: "http", url: mcpUrl } } }),
       };
       let base: string[];
       if (cfg.command) base = (cfg.command as string[]).map(String);

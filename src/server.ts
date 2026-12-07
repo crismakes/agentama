@@ -1,9 +1,12 @@
-import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { HUMAN, type HubConfig } from "./config.js";
+import { homedir } from "node:os";
+import { isAbsolute, resolve as resolvePath } from "node:path";
+import YAML from "yaml";
+import { editConfigFile, HUMAN, type AgentConfig, type HubConfig } from "./config.js";
+import { allowCodexTools, codexConfigFile, connectGuide, installMcp, renderInstructions } from "./connect.js";
+import { detectApps, listAntigravityConversations, listCodexThreads } from "./discover.js";
 import { builtinDrivers } from "./drivers/index.js";
 import type { DriverFactory } from "./drivers/types.js";
 import { Hub, HubError } from "./hub.js";
@@ -11,7 +14,6 @@ import { createMcpServer, MAX_WAIT_SECONDS } from "./mcp.js";
 import { systemOs, type OsAdapter } from "./os.js";
 import { Store } from "./store.js";
 
-const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 async function readBody(req: IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
@@ -28,6 +30,43 @@ async function readBody(req: IncomingMessage): Promise<any> {
 function send(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
+}
+
+
+/** Agent settings the app may set. Everything else in the config file is left alone. */
+const EDITABLE = ["driver", "app", "role", "session", "cwd", "preset"] as const;
+
+function agentInput(b: any, base: AgentConfig | undefined, configDir: string): AgentConfig {
+  const out: AgentConfig = { ...(base ?? { driver: "manual" }) };
+  for (const k of EDITABLE) {
+    if (!(k in (b ?? {}))) continue;
+    const v = b[k];
+    if (v === null || v === "") delete out[k];
+    else out[k] = String(v).trim();
+  }
+  if (typeof out.cwd === "string") {
+    const c = out.cwd.startsWith("~/") ? join(homedir(), out.cwd.slice(2)) : out.cwd;
+    out.cwd = isAbsolute(c) ? c : resolvePath(configDir, c);
+  }
+  return out;
+}
+
+/** Write the hub's current team back to its config file, keeping comments and other keys. */
+function persistTeam(config: HubConfig, changed: { agent?: string; removed?: string }) {
+  if (!config.configPath) return;
+  editConfigFile(config.configPath, (doc) => {
+    if (changed.agent) {
+      const a = { ...config.agents[changed.agent] };
+      for (const k of Object.keys(a)) if (a[k] === undefined) delete a[k];
+      const agents = doc.get("agents", true);
+      if (!YAML.isMap(agents)) doc.set("agents", doc.createNode({}));
+      (doc.get("agents", true) as YAML.YAMLMap).flow = false; // `agents: {}` would otherwise keep new entries inline
+      const node = doc.createNode(a) as YAML.YAMLMap;
+      node.flow = false;
+      doc.setIn(["agents", changed.agent], node);
+    }
+    if (changed.removed) doc.deleteIn(["agents", changed.removed]);
+  });
 }
 
 export interface StartOptions {
@@ -68,6 +107,7 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
     os: opts.os ?? systemOs,
     hubUrl: url,
     log: opts.log,
+    intro: (id) => renderInstructions(config, id),
   });
 
   const sseClients = new Set<ServerResponse>();
@@ -91,6 +131,7 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
           });
         }
         if (req.method !== "POST") return send(res, 405, { jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed" }, id: null });
+        hub.markSeen(agent);
         const body = await readBody(req);
         const mcp = createMcpServer(hub, agent);
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -103,44 +144,100 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
         return;
       }
 
-      // ── REST for the CLI and dashboard
-      if (path === "/api/state" && req.method === "GET") return send(res, 200, hub.snapshot());
+      // ── REST for the CLI and the menu bar app
+      if (path === "/api/state" && req.method === "GET") return send(res, 200, { ...hub.snapshot(), hubUrl: url, configPath: config.configPath ?? null });
 
-      const threadMatch = path.match(/^\/api\/threads\/([^/]+)$/);
-      if (threadMatch && req.method === "GET") {
-        const as = u.searchParams.get("as") ?? HUMAN;
-        const limit = Number(u.searchParams.get("limit") ?? 200);
-        const t = hub.store.getThread(threadMatch[1]);
-        if (!t) return send(res, 404, { error: "unknown thread" });
-        const messages = hub.store.lastMessages(t.id, limit).map((m) => (hub.visibleTo(m, as) ? m : { ...m, text: "(hidden until the round closes)" }));
-        if (hub.agents.has(as) && messages.length) hub.store.setCursor(as, t.id, messages[messages.length - 1].id);
-        return send(res, 200, { thread: t, participants: hub.store.participants(t.id), messages });
+      // ── team setup (the app's connect window)
+      const configDir = config.configPath ? dirname(config.configPath) : process.cwd();
+      if (path === "/api/setup/apps" && req.method === "GET") return send(res, 200, detectApps());
+      if (path === "/api/setup/codex-threads" && req.method === "GET") {
+        try {
+          return send(res, 200, { threads: listCodexThreads() });
+        } catch (e) {
+          return send(res, 200, { threads: [], error: (e as Error).message });
+        }
       }
-
-      if (path === "/api/post" && req.method === "POST") {
+      if (path === "/api/setup/antigravity-conversations" && req.method === "GET") {
+        try {
+          return send(res, 200, { conversations: await listAntigravityConversations() });
+        } catch (e) {
+          return send(res, 200, { conversations: [], error: (e as Error).message });
+        }
+      }
+      if (path === "/api/agents" && req.method === "POST") {
         const b = (await readBody(req)) ?? {};
-        const r = hub.post({
-          author: b.as ?? HUMAN,
-          text: b.text,
-          thread: b.thread || undefined,
-          title: b.title,
-          mention: b.mention,
-          mode: b.mode,
-          urgent: b.urgent,
-          deadlineMinutes: b.deadline_minutes,
-        });
-        return send(res, 200, { message: r.message, thread: r.thread, round: r.round ?? null, woke: r.woke });
+        const id = String(b.id ?? "").trim();
+        hub.addAgent(id, agentInput(b, undefined, configDir));
+        persistTeam(config, { agent: id });
+        return send(res, 200, { agent: hub.agentView(hub.agents.get(id)!) });
       }
-
-      if (path === "/api/submit" && req.method === "POST") {
+      const agentMatch = path.match(/^\/api\/agents\/([^/]+)$/);
+      if (agentMatch && (req.method === "PUT" || req.method === "DELETE")) {
+        const id = decodeURIComponent(agentMatch[1]);
+        const rt = hub.agents.get(id);
+        if (!rt) return send(res, 404, { error: `unknown agent "${id}"` });
+        if (req.method === "DELETE") {
+          await hub.removeAgent(id);
+          persistTeam(config, { removed: id });
+          return send(res, 200, { ok: true });
+        }
         const b = (await readBody(req)) ?? {};
-        return send(res, 200, hub.submit(b.as, b.thread, b.text));
+        await hub.updateAgent(id, agentInput(b, rt.config, configDir));
+        persistTeam(config, { agent: id });
+        return send(res, 200, { agent: hub.agentView(hub.agents.get(id)!) });
       }
-
-      const doneMatch = path.match(/^\/api\/agents\/([^/]+)\/done$/);
-      if (doneMatch && req.method === "POST") {
-        hub.markDone(decodeURIComponent(doneMatch[1]));
+      const connectMatch = path.match(/^\/api\/agents\/([^/]+)\/connect$/);
+      if (connectMatch && req.method === "GET") {
+        const id = decodeURIComponent(connectMatch[1]);
+        if (!hub.agents.has(id)) return send(res, 404, { error: `unknown agent "${id}"` });
+        return send(res, 200, connectGuide(config, id, url));
+      }
+      const installMatch = path.match(/^\/api\/agents\/([^/]+)\/install-mcp$/);
+      if (installMatch && req.method === "POST") {
+        const id = decodeURIComponent(installMatch[1]);
+        if (!hub.agents.has(id)) return send(res, 404, { error: `unknown agent "${id}"` });
+        try {
+          return send(res, 200, { done: await installMcp(config, id, url) });
+        } catch (e) {
+          throw new HubError((e as Error).message);
+        }
+      }
+      const allowMatch = path.match(/^\/api\/agents\/([^/]+)\/allow-tools$/);
+      if (allowMatch && req.method === "POST") {
+        const id = decodeURIComponent(allowMatch[1]);
+        if (!hub.agents.has(id)) return send(res, 404, { error: `unknown agent "${id}"` });
+        if (connectGuide(config, id, url).app !== "codex") throw new HubError(`only Codex asks before each agentama call`);
+        if (!allowCodexTools(codexConfigFile())) throw new HubError(`agentama is not in ${codexConfigFile()} yet: do step 1 first`);
+        return send(res, 200, { done: "Codex will call agentama's tools without asking. Quit and reopen Codex for it to apply." });
+      }
+      const instrMatch = path.match(/^\/api\/agents\/([^/]+)\/send-instructions$/);
+      if (instrMatch && req.method === "POST") {
+        const id = decodeURIComponent(instrMatch[1]);
+        if (!hub.agents.has(id)) return send(res, 404, { error: `unknown agent "${id}"` });
+        if (connectGuide(config, id, url).instructions.how !== "send") throw new HubError(`${id} cannot receive messages directly; paste the text instead`);
+        hub.sendDirect(id, renderInstructions(config, id));
         return send(res, 200, { ok: true });
+      }
+
+      // ── tasks
+      if (path === "/api/tasks" && req.method === "GET") return send(res, 200, { tasks: hub.store.listTasks(Number(u.searchParams.get("recent") ?? 100)) });
+      if (path === "/api/tasks" && req.method === "POST") {
+        const b = (await readBody(req)) ?? {};
+        const tasks = hub.send({ from: b.from ?? HUMAN, to: b.to, text: b.text, together: !!b.together, parent: b.parent, folder: b.folder || undefined });
+        return send(res, 200, { tasks });
+      }
+      const taskMatch = path.match(/^\/api\/tasks\/(\d+)(?:\/(reply|cancel))?$/);
+      if (taskMatch) {
+        const id = Number(taskMatch[1]);
+        if (!taskMatch[2] && req.method === "GET") {
+          const t = hub.store.task(id);
+          return t ? send(res, 200, { task: t, children: hub.store.children(id) }) : send(res, 404, { error: `unknown task #${id}` });
+        }
+        if (taskMatch[2] === "reply" && req.method === "POST") {
+          const b = (await readBody(req)) ?? {};
+          return send(res, 200, { task: hub.reply(b.as ?? HUMAN, id, b.text) });
+        }
+        if (taskMatch[2] === "cancel" && req.method === "POST") return send(res, 200, { task: hub.cancel(id) });
       }
 
       if (path === "/api/wait" && req.method === "GET") {
@@ -156,7 +253,7 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
       if (path === "/api/inbox" && req.method === "POST") {
         const agent = u.searchParams.get("agent") ?? "";
         if (!hub.agents.has(agent)) throw new HubError(`Unknown agent "${agent}"`);
-        return send(res, 200, { text: hub.takeInbox(agent) });
+        return send(res, 200, { text: hub.takeInbox(agent).text });
       }
 
       if (path === "/api/events" && req.method === "GET") {
@@ -171,10 +268,8 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
         return;
       }
 
-      if ((path === "/" || path === "/index.html") && req.method === "GET") {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-        res.end(readFileSync(join(PKG_ROOT, "dashboard", "index.html")));
-        return;
+      if (path === "/" && req.method === "GET") {
+        return send(res, 200, { name: "agentama", hint: "This is the agentama hub. Use the agentama menu bar app, or the ahub CLI.", mcp: `${url}/mcp?agent=<id>` });
       }
 
       send(res, 404, { error: "not found" });

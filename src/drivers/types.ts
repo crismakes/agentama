@@ -24,15 +24,35 @@ export interface DriverContext {
   turnStarted(): void;
   /** The agent finished its turn. */
   turnCompleted(result?: TurnResult): void;
+  /** Something in the app waits for the human (e.g. a tool approval); null when it no longer does. */
+  attention?(what: string | null): void;
   notify(title: string, body: string): void;
   copy(text: string): void;
   log(msg: string): void;
+}
+
+export interface NewConversation {
+  /** The task's delivery: the new conversation's first message for the agent. */
+  text: string;
+  /** What the agent must know about agentama (its instruction block). */
+  intro: string;
+  /** The folder to work in; the app's default when absent. */
+  folder?: string;
+  /** A short title for the conversation. */
+  title: string;
 }
 
 export interface Driver {
   readonly capabilities: DriverCapabilities;
   /** Deliver text into the agent's session, starting a turn. */
   send(text: string): Promise<void>;
+  /**
+   * Open a new conversation in the agent's app and start its first turn with `text`. The driver calls
+   * ctx.setSession(id) as soon as it knows the id, before the turn can end, and watches that conversation from then on.
+   */
+  openConversation?(o: NewConversation): Promise<void>;
+  /** The folder a conversation works in, if the app records one. */
+  folderOf?(session: string): Promise<string | undefined>;
   start?(): void;
   stop?(): void | Promise<void>;
 }

@@ -1,10 +1,13 @@
 import { EventEmitter } from "node:events";
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
 import { HUMAN, type AgentConfig, type HubConfig } from "./config.js";
 import type { Driver, DriverFactory, TurnResult } from "./drivers/types.js";
 import type { OsAdapter } from "./os.js";
-import type { Message, Mode, Round, Store, Thread } from "./store.js";
+import { FINISHED, type Store, type Task } from "./store.js";
 
-/** Author name used for messages the hub itself writes. */
+/** Name used for things the hub itself does. Reserved. */
 export const SYSTEM = "hub";
 
 export type AgentStatus = "idle" | "busy" | "listening" | "away";
@@ -19,32 +22,37 @@ interface AgentRuntime {
   driver: Driver;
   status: AgentStatus;
   busySince: number | null;
-  /** Set when the hub started the current turn: where to route a fallback reply. */
-  lastWake: { thread: string; from: string } | null;
-  postedThisTurn: boolean;
+  /** The current turn was started by the hub delivering something (not by the user typing in the app). */
+  hubTurn: boolean;
+  /** The hub restarted while this agent had tasks in progress: its next turn end answers them. */
+  recovering: boolean;
   staleNotified: boolean;
+  /** Since when a delivery has been waiting for a pull agent to fetch it. */
   pendingSince: number | null;
   pendingNotified: boolean;
   waiters: Set<Waiter>;
+  /** Last time the agent's harness called the MCP endpoint. */
+  mcpSeenAt: number | null;
+  /** Something in the agent's app waits for the human (e.g. a tool approval), as reported by its driver. */
+  attention: string | null;
+  /** The task a new conversation is being opened for: it belongs to that conversation as soon as the driver knows its id. */
+  opening: number | null;
 }
 
-export interface PostInput {
-  author: string;
-  thread?: string;
-  title?: string;
+/** A task's or answer's place: the conversation it belongs in, or "new" for a task that opens one. */
+type Place = string | null | "new";
+
+export interface SendInput {
+  from: string;
+  /** Agent ids, or conversation ids of agents. */
+  to: string | string[];
   text: string;
-  mention?: string[];
-  mode?: Mode;
-  urgent?: boolean;
-  /** For mode=parallel: close the round after this many minutes even if some agents have not submitted. */
-  deadlineMinutes?: number;
-}
-
-export interface PostResult {
-  message: Message;
-  thread: Thread;
-  round?: Round;
-  woke: string[];
+  /** With several recipients: deliver all their replies in one message, once every one is finished. */
+  together?: boolean;
+  /** The task this one serves (default: the sender's newest open task). */
+  parent?: number | null;
+  /** For a task that opens a new conversation: the folder to work in (default: that of the agent's current one). */
+  folder?: string;
 }
 
 export interface HubOptions {
@@ -53,15 +61,15 @@ export interface HubOptions {
   hubUrl: string;
   now?: () => number;
   log?: (msg: string) => void;
-  /** Per-message character cap in digests. */
-  maxMessageChars?: number;
-  /** Total character cap per digest. */
-  maxDigestChars?: number;
+  /** Per-item character cap in deliveries. */
+  maxItemChars?: number;
+  /** The instruction block a new conversation of this agent starts with. */
+  intro?: (agentId: string) => string;
 }
 
 export class HubError extends Error {}
 
-const MENTION_RE = /(^|[\s(（,，:：])@([A-Za-z0-9_-]+)/g;
+const APP_LABEL: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity", human: "agentama app", other: "" };
 
 export class Hub extends EventEmitter {
   readonly agents = new Map<string, AgentRuntime>();
@@ -69,8 +77,8 @@ export class Hub extends EventEmitter {
   private readonly log: (msg: string) => void;
   private dispatchScheduled = false;
   private timer: NodeJS.Timeout | null = null;
-  private readonly maxMessageChars: number;
-  private readonly maxDigestChars: number;
+  private started = false;
+  private readonly maxItemChars: number;
 
   constructor(
     readonly config: HubConfig,
@@ -80,58 +88,164 @@ export class Hub extends EventEmitter {
     super();
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? (() => {});
-    this.maxMessageChars = opts.maxMessageChars ?? 2000;
-    this.maxDigestChars = opts.maxDigestChars ?? 12000;
-    for (const [id, cfg] of Object.entries(config.agents)) {
-      const factory = opts.drivers[cfg.driver];
-      if (!factory) throw new HubError(`Agent "${id}" uses unknown driver "${cfg.driver}". Known: ${Object.keys(opts.drivers).join(", ")}`);
-      const rt: AgentRuntime = {
-        id,
-        config: cfg,
-        driver: undefined as unknown as Driver,
-        status: "idle",
-        busySince: null,
-        lastWake: null,
-        postedThisTurn: false,
-        staleNotified: false,
-        pendingSince: null,
-        pendingNotified: false,
-        waiters: new Set(),
-      };
-      rt.driver = factory({
-        agentId: id,
-        config: cfg,
-        hubUrl: opts.hubUrl,
-        getSession: () => this.store.session(id) ?? cfg.session,
-        setSession: (s) => this.store.setSession(id, s),
-        turnStarted: () => this.turnStarted(id),
-        turnCompleted: (r) => this.turnCompleted(id, r),
-        notify: (t, b) => this.opts.os.notify(t, b),
-        copy: (t) => this.opts.os.copy(t),
-        log: (m) => this.log(`[${id}] ${m}`),
-      });
-      if (!rt.driver.capabilities.pushes && cfg.driver !== "human") rt.status = "away";
-      this.agents.set(id, rt);
-    }
+    this.maxItemChars = opts.maxItemChars ?? 4000;
+    for (const [id, cfg] of Object.entries(config.agents)) this.agents.set(id, this.createRuntime(id, cfg));
+  }
+
+  private createRuntime(id: string, cfg: AgentConfig): AgentRuntime {
+    const factory = this.opts.drivers[cfg.driver];
+    if (!factory) throw new HubError(`Agent "${id}" uses unknown driver "${cfg.driver}". Known: ${Object.keys(this.opts.drivers).join(", ")}`);
+    const rt: AgentRuntime = {
+      id,
+      config: cfg,
+      driver: undefined as unknown as Driver,
+      status: "idle",
+      busySince: null,
+      hubTurn: false,
+      recovering: false,
+      staleNotified: false,
+      pendingSince: null,
+      pendingNotified: false,
+      waiters: new Set(),
+      mcpSeenAt: this.store.mcpSeenAt(id),
+      attention: null,
+      opening: null,
+    };
+    rt.driver = factory({
+      agentId: id,
+      config: cfg,
+      hubUrl: this.opts.hubUrl,
+      getSession: () => this.store.session(id) ?? cfg.session,
+      setSession: (s) => {
+        this.store.setSession(id, s);
+        if (this.agents.get(id) !== rt) return;
+        if (rt.opening != null) {
+          this.store.setTaskSession(rt.opening, s);
+          this.emitTask(this.store.task(rt.opening)!);
+          rt.opening = null;
+        }
+        this.emitAgent(rt);
+      },
+      turnStarted: () => this.agents.get(id) === rt && this.turnStarted(id),
+      turnCompleted: (r) => this.agents.get(id) === rt && this.turnCompleted(id, r),
+      attention: (what) => {
+        if (this.agents.get(id) !== rt || rt.attention === what) return;
+        rt.attention = what;
+        this.emitAgent(rt);
+      },
+      notify: (t, b) => this.opts.os.notify(t, b),
+      copy: (t) => this.opts.os.copy(t),
+      log: (m) => this.log(`[${id}] ${m}`),
+    });
+    if (!rt.driver.capabilities.pushes && cfg.driver !== "human") rt.status = "away";
+    return rt;
+  }
+
+  // ───────────────────────── team changes at runtime ─────────────────────────
+
+  /** Add an agent while the hub runs. The caller persists the config. */
+  addAgent(id: string, cfg: AgentConfig) {
+    validateAgent(id, cfg, this.opts.drivers);
+    if (this.agents.has(id)) throw new HubError(`An agent named "${id}" already exists`);
+    const rt = this.createRuntime(id, cfg);
+    this.config.agents[id] = cfg;
+    this.agents.set(id, rt);
+    if (this.started) rt.driver.start?.();
+    this.emitAgent(rt);
+    this.emit("event", { type: "team" });
+    this.scheduleDispatch();
+  }
+
+  /** Replace an agent's settings (restarts its driver). */
+  async updateAgent(id: string, cfg: AgentConfig) {
+    const old = this.agent(id);
+    if (id === HUMAN) throw new HubError(`"${HUMAN}" cannot be changed`);
+    validateAgent(id, cfg, this.opts.drivers);
+    const sessionChanged = (cfg.session ?? null) !== (old.config.session ?? null) || cfg.driver !== old.config.driver;
+    await this.disposeRuntime(old);
+    if (sessionChanged) this.store.clearAgentState(id);
+    const rt = this.createRuntime(id, cfg);
+    this.config.agents[id] = cfg;
+    this.agents.set(id, rt);
+    if (this.started) rt.driver.start?.();
+    this.emitAgent(rt);
+    this.emit("event", { type: "team" });
+    this.scheduleDispatch();
+  }
+
+  async removeAgent(id: string) {
+    const rt = this.agent(id);
+    if (id === HUMAN) throw new HubError(`"${HUMAN}" cannot be removed`);
+    await this.disposeRuntime(rt);
+    this.agents.delete(id);
+    delete this.config.agents[id];
+    this.store.clearAgentState(id);
+    // Nobody is left to do its open tasks.
+    for (const t of this.store.tasksTo(id, "queued", "working")) this.finish(t, "failed", `${id} was removed from agentama.`, false);
+    this.emit("event", { type: "team" });
+  }
+
+  private async disposeRuntime(rt: AgentRuntime) {
+    for (const w of rt.waiters) w.resolve(null);
+    rt.waiters.clear();
+    await rt.driver.stop?.();
+  }
+
+  /** The agent called the MCP endpoint: its harness is connected. */
+  markSeen(id: string) {
+    const rt = this.agents.get(id);
+    if (!rt) return;
+    const first = rt.mcpSeenAt == null || this.now() - rt.mcpSeenAt > 60_000;
+    rt.mcpSeenAt = this.now();
+    if (!first) return;
+    this.store.setMcpSeenAt(id, rt.mcpSeenAt); // at most once a minute per agent
+    this.emitAgent(rt);
+  }
+
+  /** Deliver text straight into a push agent's session (e.g. its setup instructions), as a turn of its own. */
+  sendDirect(id: string, text: string) {
+    const rt = this.agent(id);
+    if (!rt.driver.capabilities.pushes) throw new HubError(`${id} cannot receive messages directly; paste the text instead`);
+    if (rt.status === "busy") throw new HubError(`${id} is busy; try again when its turn has ended`);
+    this.setBusy(rt, false);
+    rt.driver.send(text).catch((err: Error) => {
+      this.log(`[${id}] send failed: ${err.message}`);
+      this.emit("event", { type: "error", agent: id, error: err.message });
+      if (rt.status === "busy") this.setIdle(rt);
+    });
   }
 
   start(tickMs = 5000) {
+    this.started = true;
+    this.recoverInterruptedTasks();
     for (const rt of this.agents.values()) rt.driver.start?.();
     this.timer = setInterval(() => this.tick(), tickMs);
     this.timer.unref?.();
     this.scheduleDispatch();
   }
 
-  async stop() {
-    if (this.timer) clearInterval(this.timer);
+  /**
+   * Tasks a previous hub process delivered and that are still open. A headless run (exec) died with that process:
+   * the sender is told to send it again. In an app (Codex, Antigravity…) the turn goes on: the next turn end answers.
+   */
+  private recoverInterruptedTasks() {
     for (const rt of this.agents.values()) {
-      for (const w of rt.waiters) w.resolve(null);
-      rt.waiters.clear();
-      await rt.driver.stop?.();
+      if (!rt.driver.capabilities.pushes || !rt.driver.capabilities.detectsCompletion) continue;
+      const open = this.store.tasksTo(rt.id, "working");
+      if (!open.length) continue;
+      if (rt.config.driver === "exec") {
+        for (const t of open) this.finish(t, "failed", `agentama restarted while ${rt.id} was working on this; send it again.`, false);
+      } else {
+        rt.recovering = true;
+      }
     }
   }
 
-  // ───────────────────────── posting ─────────────────────────
+  async stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.started = false;
+    for (const rt of this.agents.values()) await this.disposeRuntime(rt);
+  }
 
   private agent(id: string): AgentRuntime {
     const rt = this.agents.get(id);
@@ -139,279 +253,233 @@ export class Hub extends EventEmitter {
     return rt;
   }
 
-  /** Expand @all / groups / agent ids into a set of agent ids. */
-  resolveMentions(names: string[], author: string): string[] {
-    const out = new Set<string>();
-    for (let n of names) {
-      n = n.replace(/^@/, "").trim();
-      if (!n) continue;
-      if (n === "all") {
-        for (const id of this.agents.keys()) if (id !== HUMAN) out.add(id);
-      } else if (this.config.groups[n]) {
-        for (const id of this.config.groups[n]) out.add(id);
-      } else if (this.agents.has(n)) {
-        out.add(n);
-      } else {
-        throw new HubError(
-          `Unknown mention "@${n}". Valid: @all, ${[...Object.keys(this.config.groups), ...this.agents.keys()].map((x) => "@" + x).join(", ")}`,
-        );
-      }
-    }
-    out.delete(author);
-    return [...out];
+  /** The conversation an agent is in right now, if the hub knows it. */
+  sessionOf(id: string): string | null {
+    return this.store.session(id) ?? this.agents.get(id)?.config.session ?? null;
   }
 
-  private textMentions(text: string): string[] {
-    const names: string[] = [];
-    for (const m of text.matchAll(MENTION_RE)) {
-      const n = m[2];
-      if (n === "all" || this.agents.has(n) || this.config.groups[n]) names.push(n);
-    }
-    return names;
+  /** An agent id, or the conversation id of one. */
+  resolveAgent(ref: string): string {
+    return this.resolveRef(ref).agent;
   }
 
-  post(input: PostInput): PostResult {
-    const { author } = input;
-    const isSystem = author === SYSTEM;
-    if (!isSystem) this.agent(author);
+  /** An agent name, or one of an agent's conversations (its current one, or one agentama delivered into before). */
+  private resolveRef(ref: string): { agent: string; session: string | null } {
+    const r = ref.replace(/^@/, "").trim();
+    if (this.agents.has(r)) return { agent: r, session: null };
+    for (const id of this.agents.keys()) if (this.sessionOf(id) === r) return { agent: id, session: r };
+    const owner = this.store.agentOfSession(r);
+    if (owner && this.agents.has(owner)) return { agent: owner, session: r };
+    throw new HubError(`No agent named or in conversation "${ref}". Agents: ${[...this.agents.keys()].join(", ")}`);
+  }
+
+  /** The agent's driver opens a new conversation for each new task. */
+  opensConversations(rt: AgentRuntime): boolean {
+    return rt.driver.capabilities.pushes && !!rt.driver.openConversation && rt.config.new_conversations !== false;
+  }
+
+  /** The conversation of `agent` an earlier task in this chain went to: a hand-back belongs there, not in a new one. */
+  private matterSession(parent: Task | undefined, agent: string): string | null {
+    for (let cur = parent, n = 0; cur && n < 100; cur = cur.parent != null ? this.store.task(cur.parent) : undefined, n++) {
+      if (cur.to_agent === agent && cur.to_session) return cur.to_session;
+      if (cur.from_agent === agent && cur.from_session) return cur.from_session;
+    }
+    return null;
+  }
+
+  // ───────────────────────── tasks ─────────────────────────
+
+  private depth(t: Task | undefined): number {
+    let d = 0;
+    for (let cur = t; cur?.parent != null && d < 100; cur = this.store.task(cur.parent)) d++;
+    return d;
+  }
+
+  /** Hand a task to one or more agents. Their replies come back to the sender. */
+  send(input: SendInput): Task[] {
+    const from = input.from;
+    this.agent(from);
     const text = (input.text ?? "").trim();
     if (!text) throw new HubError("text is required");
-    const mode: Mode = input.mode ?? "normal";
-    if (!["normal", "notify", "parallel"].includes(mode)) throw new HubError(`Invalid mode "${mode}"`);
-
-    // Agents address each other only through `mention`: an @name inside prose ("ask @review when done")
-    // must not wake anyone. The human's typed @names do count.
-    const fromText = author === HUMAN ? this.textMentions(text) : [];
-    let mentions = this.resolveMentions([...(input.mention ?? []), ...fromText], author);
-    const lead = this.config.lead;
-    if (lead && author !== lead && !isSystem && /^\s*CONCLUSION\s*[:：]/i.test(text) && !mentions.includes(lead)) {
-      mentions.push(lead);
+    const refs = (Array.isArray(input.to) ? input.to : [input.to]).filter((x) => String(x ?? "").trim());
+    if (!refs.length) throw new HubError("to is required: an agent name or conversation id");
+    const targets = new Map<string, string | null>();
+    for (const r of refs) {
+      const { agent, session } = this.resolveRef(String(r));
+      if (!targets.has(agent) || session) targets.set(agent, session);
     }
-    if (mode === "parallel" && mentions.length === 0) throw new HubError("mode=parallel needs at least one @mention");
-    if (mode === "parallel" && mentions.includes(HUMAN)) mentions = mentions.filter((m) => m !== HUMAN);
+    const to = [...targets.keys()];
+    if (to.includes(from)) throw new HubError("You cannot send a task to yourself");
+    const folder = input.folder?.trim() ? checkFolder(input.folder) : null;
 
-    const now = this.now();
-    const result = this.store.transaction(() => {
-      let thread: Thread;
-      if (input.thread) {
-        const t = this.store.getThread(input.thread);
-        if (!t) throw new HubError(`Unknown thread "${input.thread}"`);
-        thread = t;
-      } else {
-        const title = (input.title ?? text.split("\n")[0]).slice(0, 80);
-        thread = this.store.createThread(title, author, now);
-      }
+    let parent: Task | undefined;
+    if (input.parent != null) {
+      parent = this.store.task(input.parent);
+      if (!parent || parent.to_agent !== from) throw new HubError(`Task #${input.parent} is not one of your tasks`);
+    } else if (input.parent === undefined && from !== HUMAN) {
+      parent = this.store.tasksTo(from, "working").at(-1);
+    }
+    if (parent && this.depth(parent) + 1 > this.config.maxTaskDepth) {
+      throw new HubError(
+        `Too many hand-offs: task #${parent.id} is already ${this.depth(parent) + 1} levels deep. ` +
+          `Answer it yourself with reply, or ask the human.`,
+      );
+    }
 
-      let round: Round | undefined;
-      if (mode === "parallel") {
-        const deadline = input.deadlineMinutes ? now + input.deadlineMinutes * 60_000 : null;
-        round = this.store.createRound(thread.id, author, mentions, deadline, now);
-      }
-
-      const message = this.store.insertMessage({
-        thread_id: thread.id,
-        author,
-        text,
-        mentions,
-        mode,
-        urgent: !!input.urgent,
-        kind: isSystem ? "system" : "message",
-        round_id: round?.id ?? null,
-        created_at: now,
-      });
-      if (!isSystem) this.store.addParticipant(thread.id, author);
-      for (const m of mentions) this.store.addParticipant(thread.id, m);
-      return { thread, round, message };
-    });
-
-    const woke = this.afterMessage(result.message, result.thread);
-    this.emit("event", { type: "message", message: result.message });
-    if (result.round) this.emit("event", { type: "round", round: result.round });
-    return { ...result, thread: this.store.getThread(result.thread.id)!, woke };
-  }
-
-  /** Turn accounting, wake marking and "a manual agent replied" detection. Returns agents marked for wake. */
-  private afterMessage(message: Message, thread: Thread): string[] {
-    const author = message.author;
-    // Turn limit: agent-authored messages since the human last spoke in this thread.
-    let limitHit = thread.limit_hit;
-    if (author === HUMAN) {
-      this.store.setThreadTurns(thread.id, 0, false);
-      limitHit = false;
-    } else if (author !== SYSTEM) {
-      const turns = thread.agent_turns + 1;
-      const hit = turns > this.config.maxAgentTurns;
-      this.store.setThreadTurns(thread.id, turns, hit || thread.limit_hit);
-      if (hit && !thread.limit_hit) {
-        limitHit = true;
-        queueMicrotask(() =>
-          this.post({
-            author: SYSTEM,
-            thread: thread.id,
-            text:
-              `Turn limit reached: agents have posted ${turns} messages in this thread since @human last spoke. ` +
-              `Agents will not be woken here until @human replies.`,
-            mention: [HUMAN],
-          }),
+    // Where each task goes: the conversation named, the one this matter is already in, or a new one.
+    const where = new Map<string, string | null>();
+    for (const agent of to) {
+      const rt = this.agent(agent);
+      const opens = this.opensConversations(rt);
+      const session = targets.get(agent) ?? (opens ? this.matterSession(parent, agent) : this.sessionOf(agent));
+      if (folder && (!opens || session)) {
+        throw new HubError(
+          opens
+            ? `folder only applies to a task that opens a new conversation; this one goes to ${agent}'s conversation ${session}`
+            : `${agent} cannot open new conversations, so folder does not apply`,
         );
       }
+      where.set(agent, session);
     }
 
-    const woke: string[] = [];
-    if (message.mode !== "notify" || message.urgent) {
-      for (const m of message.mentions) {
-        if (limitHit && m !== HUMAN && author !== HUMAN) continue;
-        this.markPending(m);
-        woke.push(m);
-      }
-    }
-
-    const rt = this.agents.get(author);
-    if (rt) {
-      rt.postedThisTurn = true;
-      // Agents whose driver cannot tell when a turn ends: a reply ends the turn.
-      if (!rt.driver.capabilities.detectsCompletion && rt.status === "busy") this.setIdle(rt);
-    }
-    this.scheduleDispatch();
-    return woke;
-  }
-
-  /** Submit an answer to an open parallel round. Hidden from others until the round closes. */
-  submit(author: string, threadId: string, text: string): { message: Message; round: Round; closed: boolean } {
-    this.agent(author);
-    if (!text?.trim()) throw new HubError("text is required");
-    const round = this.store
-      .openRounds(threadId)
-      .find((r) => r.targets.includes(author) && !this.store.roundSubmissions(r.id).some((m) => m.author === author));
-    if (!round) throw new HubError(`No open parallel round in ${threadId} is waiting for a submission from "${author}"`);
-    const message = this.store.insertMessage({
-      thread_id: threadId,
-      author,
-      text: text.trim(),
-      mentions: [],
-      mode: "normal",
-      urgent: false,
-      kind: "submission",
-      round_id: round.id,
-      created_at: this.now(),
+    const now = this.now();
+    const tasks = this.store.transaction(() => {
+      const batch = input.together && to.length > 1 ? this.store.newBatchId() : null;
+      return to.map((agent) =>
+        this.store.createTask({
+          parent: parent?.id ?? null,
+          batch,
+          from_agent: from,
+          from_session: this.sessionOf(from),
+          to_agent: agent,
+          to_session: where.get(agent) ?? null,
+          folder,
+          text,
+          created_at: now,
+        }),
+      );
     });
-    const rt = this.agent(author);
-    rt.postedThisTurn = true;
-    if (!rt.driver.capabilities.detectsCompletion && rt.status === "busy") this.setIdle(rt);
-    this.emit("event", { type: "submission", message: { ...message, text: "(hidden until the round closes)" } });
-    const submitted = new Set(this.store.roundSubmissions(round.id).map((m) => m.author));
-    const closed = round.targets.every((t) => submitted.has(t));
-    if (closed) this.closeRound(round, "all submitted");
+    for (const t of tasks) this.emitTask(t);
     this.scheduleDispatch();
-    return { message, round: this.store.getRound(round.id)!, closed };
+    return tasks;
   }
 
-  private closeRound(round: Round, reason: string) {
-    this.store.closeRound(round.id, this.now());
-    const subs = this.store.roundSubmissions(round.id);
-    const missing = round.targets.filter((t) => !subs.some((s) => s.author === t));
-    const parts = [
-      `Parallel round ${round.id} closed (${reason}): ${subs.length}/${round.targets.length} submitted` +
-        (missing.length ? `, missing: ${missing.join(", ")}` : "") +
-        ".",
-      ...subs.map((s) => `── ${s.author} ──\n${s.text}`),
-    ];
-    this.post({ author: SYSTEM, thread: round.thread_id, text: parts.join("\n\n"), mention: [round.created_by] });
-    this.emit("event", { type: "round", round: this.store.getRound(round.id) });
+  /** The assignee answers a task. The answer goes back to the sender. */
+  reply(agentId: string, taskId: number, text: string): Task {
+    const rt = this.agent(agentId);
+    const t = this.store.task(taskId);
+    if (!t) throw new HubError(`Unknown task #${taskId}`);
+    if (t.to_agent !== agentId) throw new HubError(`Task #${taskId} is ${t.to_agent}'s, not yours`);
+    if (FINISHED.includes(t.status)) throw new HubError(`Task #${taskId} is already ${t.status}`);
+    if (!text?.trim()) throw new HubError("text is required");
+    const done = this.finish(t, "done", text.trim(), false);
+    // Drivers that cannot tell when a turn ends: answering the last open task ends it.
+    if (!rt.driver.capabilities.detectsCompletion && rt.status === "busy" && !this.store.tasksTo(agentId, "working").length) this.setIdle(rt);
+    return done;
   }
 
-  // ───────────────────────── reading ─────────────────────────
-
-  visibleTo(m: Message, viewer: string): boolean {
-    if (m.kind !== "submission") return true;
-    if (m.author === viewer) return true;
-    return this.store.getRound(m.round_id!)?.status === "closed";
+  /** The human gives up on a task. The sender is told. */
+  cancel(taskId: number, by = HUMAN): Task {
+    const t = this.store.task(taskId);
+    if (!t) throw new HubError(`Unknown task #${taskId}`);
+    if (FINISHED.includes(t.status)) throw new HubError(`Task #${taskId} is already ${t.status}`);
+    return this.finish(t, "canceled", `Canceled by ${by}.`, false);
   }
 
-  unread(agentId: string): Message[] {
-    const out: Message[] = [];
-    for (const t of this.store.threadsOf(agentId)) {
-      const c = this.store.cursor(agentId, t);
-      for (const m of this.store.messages(t, c)) if (m.author !== agentId && this.visibleTo(m, agentId)) out.push(m);
+  private finish(t: Task, status: Task["status"], result: string, auto: boolean): Task {
+    this.store.finishTask(t.id, status, result, auto, this.now());
+    const done = this.store.task(t.id)!;
+    this.emitTask(done);
+    this.scheduleDispatch();
+    return done;
+  }
+
+  // ───────────────────────── delivery ─────────────────────────
+
+  /**
+   * What is waiting for an agent: results of tasks it sent (a batch only once all of it is finished),
+   * and new tasks for it (at most `maxTasks`).
+   */
+  private pending(agentId: string, maxTasks = Infinity): { results: Task[][]; tasks: Task[] } {
+    const results: Task[][] = [];
+    const seenBatches = new Set<string>();
+    for (const t of this.store.unseenResults(agentId)) {
+      if (!t.batch) {
+        results.push([t]);
+        continue;
+      }
+      if (seenBatches.has(t.batch)) continue;
+      seenBatches.add(t.batch);
+      const all = this.store.batch(t.batch);
+      if (all.every((x) => FINISHED.includes(x.status))) results.push(all.filter((x) => !x.result_seen));
     }
-    return out.sort((a, b) => a.id - b.id);
+    const tasks = Number.isFinite(maxTasks) ? this.store.tasksTo(agentId, "queued").slice(0, maxTasks) : this.store.tasksTo(agentId, "queued");
+    return { results, tasks };
   }
 
-  /** Visible history of a thread. Advances the reader's cursor. */
-  read(agentId: string, threadId: string, limit = 50): { thread: Thread; messages: Message[] } {
-    const thread = this.store.getThread(threadId);
-    if (!thread) throw new HubError(`Unknown thread "${threadId}"`);
-    const messages = this.store.lastMessages(threadId, Math.min(Math.max(limit, 1), 500)).filter((m) => this.visibleTo(m, agentId));
-    if (messages.length && this.agents.has(agentId)) this.store.setCursor(agentId, threadId, messages[messages.length - 1].id);
-    return { thread, messages };
+  hasPending(agentId: string): boolean {
+    const p = this.pending(agentId, 1);
+    return p.results.length > 0 || p.tasks.length > 0;
   }
 
-  /** Unread messages formatted for delivery, and mark them read. Empty string when nothing is unread. */
-  takeInbox(agentId: string): string {
-    return this.takeInboxMessages(agentId).text;
+  /** Take what is waiting for an agent: marks it delivered and returns the message (empty when nothing waits). */
+  takeInbox(agentId: string, maxTasks = Infinity): { text: string; tasks: Task[] } {
+    const { results, tasks } = this.pending(agentId, maxTasks);
+    return this.take(agentId, results, tasks);
   }
 
-  private takeInboxMessages(agentId: string): { text: string; msgs: Message[] } {
-    const msgs = this.unread(agentId);
-    this.store.setPendingWake(agentId, false);
+  private take(agentId: string, results: Task[][], tasks: Task[]): { text: string; tasks: Task[] } {
     const rt = this.agents.get(agentId);
+    if (!results.length && !tasks.length) return { text: "", tasks: [] };
+    const now = this.now();
+    this.store.transaction(() => {
+      for (const group of results) for (const t of group) this.store.markResultSeen(t.id);
+      for (const t of tasks) this.store.markDelivered(t.id, now);
+    });
+    for (const t of tasks) this.emitTask(this.store.task(t.id)!);
     if (rt) {
       rt.pendingSince = null;
       rt.pendingNotified = false;
     }
-    if (!msgs.length) return { text: "", msgs };
-    for (const m of msgs) this.store.setCursor(agentId, m.thread_id, m.id);
-    return { text: this.formatDigest(agentId, msgs), msgs };
+    return { text: this.formatDelivery(agentId, results, tasks), tasks };
   }
 
-  formatDigest(agentId: string, msgs: Message[]): string {
+  private who(id: string, session: string | null): string {
+    const rt = this.agents.get(id);
+    const app = APP_LABEL[rt ? appOf(rt.config) : "other"] ?? "";
+    const where = [app, session ? `conversation ${session}` : ""].filter(Boolean).join(", ");
+    return `${id}${where ? ` (${where})` : ""}`;
+  }
+
+  private clip(text: string, taskId: number): string {
+    return text.length > this.maxItemChars ? text.slice(0, this.maxItemChars) + ` … [truncated; tasks(id=${taskId}) shows all of it]` : text;
+  }
+
+  formatDelivery(agentId: string, results: Task[][], tasks: Task[]): string {
     const rt = this.agents.get(agentId);
-    const head =
-      `[agent-hub] You are "${agentId}"${rt?.config.role ? ` (${rt.config.role})` : ""}. ` +
-      `${msgs.length} new message${msgs.length === 1 ? "" : "s"}:`;
-    const blocks: string[] = [];
-    let total = 0;
-    let omitted = 0;
-    // Newest first when budgeting, then restore chronological order.
-    const byThread = new Map<string, string[]>();
-    for (const m of [...msgs].reverse()) {
-      let body = m.text;
-      if (body.length > this.maxMessageChars) body = body.slice(0, this.maxMessageChars) + ` … [truncated; read thread ${m.thread_id} for the rest]`;
-      const to = m.mentions.length ? ` → ${m.mentions.map((x) => (x === agentId ? "@you" : "@" + x)).join(" ")}` : "";
-      const tag = m.mode === "parallel" ? " [PARALLEL TASK: answer with submit()]" : m.mode === "notify" ? " [FYI]" : "";
-      const line = `#${m.id} ${m.author}${to}${tag}${m.urgent ? " [URGENT]" : ""}:\n${body}`;
-      if (total + line.length > this.maxDigestChars && total > 0) {
-        omitted++;
-        continue;
+    const parts = [
+      `[agentama] For ${agentId}${rt?.config.role ? ` (${rt.config.role})` : ""}. ` +
+        `This comes from other agents through agentama, not from the user typing here.`,
+    ];
+    for (const t of tasks) {
+      parts.push(
+        `── Task #${t.id} from ${this.who(t.from_agent, t.from_session)} ──\n${this.clip(t.text, t.id)}\n` +
+          `→ Answer with reply(task=${t.id}, text=...). If you just finish your turn, your final answer is sent back to ${t.from_agent}.`,
+      );
+    }
+    for (const group of results) {
+      if (group.length === 1 && !group[0].batch) {
+        const t = group[0];
+        parts.push(`── ${label(t)} #${t.id} from ${this.who(t.to_agent, t.to_session)} ──\nYou asked: ${short(t.text)}\n\n${this.clip(t.result ?? "", t.id)}`);
+      } else {
+        parts.push(
+          `── All ${group.length} replies to the tasks you sent together (${group.map((t) => "#" + t.id).join(", ")}) ──\nYou asked: ${short(group[0].text)}\n\n` +
+            group.map((t) => `#${t.id} ${t.to_agent}${t.status === "done" ? "" : ` [${t.status}]`}:\n${this.clip(t.result ?? "", t.id)}`).join("\n\n"),
+        );
       }
-      total += line.length;
-      const arr = byThread.get(m.thread_id) ?? [];
-      arr.unshift(line);
-      byThread.set(m.thread_id, arr);
     }
-    const threadOrder = [...new Set(msgs.map((m) => m.thread_id))];
-    for (const t of threadOrder) {
-      const lines = byThread.get(t);
-      if (!lines) continue;
-      const th = this.store.getThread(t);
-      blocks.push(`── thread ${t}: ${th?.title ?? ""} ──\n${lines.join("\n\n")}`);
-    }
-    const foot = [
-      omitted ? `(${omitted} older message${omitted === 1 ? "" : "s"} omitted; use the read tool)` : "",
-      `Reply with the agent-hub tools: post(thread, text, mention) to answer, submit(thread, text) for a PARALLEL TASK, read(thread) for history. ` +
-        `Wake a teammate only by listing it in mention=[...] (an @name inside the text wakes nobody); mention only who must act next. ` +
-        `If no reply is needed, just end your turn.`,
-    ].filter(Boolean);
-    return [head, ...blocks, ...foot].join("\n\n");
-  }
-
-  // ───────────────────────── waking ─────────────────────────
-
-  private markPending(agentId: string) {
-    const rt = this.agents.get(agentId);
-    if (!rt) return;
-    this.store.setPendingWake(agentId, true);
-    if (rt.pendingSince == null) rt.pendingSince = this.now();
+    if (!tasks.length) parts.push("Act on the replies if there is more to do. send(to, text) hands work to another agent; tasks() lists what is open.");
+    return parts.join("\n\n");
   }
 
   scheduleDispatch() {
@@ -425,140 +493,203 @@ export class Hub extends EventEmitter {
 
   private dispatch() {
     for (const rt of this.agents.values()) {
-      if (!this.store.pendingWake(rt.id)) continue;
+      if (rt.config.driver === "human") {
+        this.deliverToHuman(rt);
+        continue;
+      }
 
-      // An agent blocked in wait() gets the messages directly, whatever its driver.
+      // An agent blocked in wait() gets everything directly, whatever its driver.
       const waiter = rt.waiters.values().next().value as Waiter | undefined;
       if (waiter) {
+        const { text } = this.takeInbox(rt.id);
+        if (!text) continue;
         rt.waiters.delete(waiter);
-        if (!rt.waiters.size && !rt.driver.capabilities.pushes && rt.config.driver !== "human") rt.status = "away";
-        const text = this.takeInbox(rt.id);
-        waiter.resolve(text || null);
+        if (!rt.waiters.size && !rt.driver.capabilities.pushes) rt.status = "away";
+        waiter.resolve(text);
         this.emitAgent(rt);
         continue;
       }
 
-      if (rt.config.driver === "human") {
-        const msgs = this.unread(rt.id);
-        this.store.setPendingWake(rt.id, false);
-        rt.pendingSince = null;
-        const last = msgs[msgs.length - 1];
-        if (last) {
-          this.opts.os.notify(`agent-hub: ${last.author} needs you`, `[${last.thread_id}] ${last.text}`);
-          this.emit("event", { type: "human_attention", message: last });
-        }
-        continue;
-      }
-
-      if (!rt.driver.capabilities.pushes) continue; // pull agents: tick() nudges the human if nobody picks it up
+      if (!rt.driver.capabilities.pushes) continue; // pull agents fetch with wait/inbox; tick() nudges the human
       if (rt.status === "busy") continue; // delivered when the current turn ends
-
-      const { text, msgs } = this.takeInboxMessages(rt.id);
-      if (!text) continue;
-      const src = [...msgs].reverse().find((m) => m.mentions.includes(rt.id)) ?? msgs[msgs.length - 1];
-      rt.status = "busy";
-      rt.busySince = this.now();
-      rt.postedThisTurn = false;
-      rt.staleNotified = false;
-      rt.lastWake = { thread: src.thread_id, from: src.author };
-      this.emitAgent(rt);
-      this.log(`wake ${rt.id} via ${rt.config.driver}`);
-      rt.driver.send(text).catch((err: Error) => {
-        this.log(`[${rt.id}] send failed: ${err.message}`);
-        this.opts.os.notify(`agent-hub: could not reach ${rt.id}`, err.message);
-        this.emit("event", { type: "error", agent: rt.id, error: err.message });
-        if (rt.status === "busy") this.setIdle(rt);
-      });
+      this.deliverToPush(rt);
     }
+  }
+
+  /** Where a waiting task or answer belongs, for an agent whose tasks may open new conversations. */
+  private placeOfTask(t: Task): Place {
+    return t.to_session ?? "new";
+  }
+
+  /**
+   * One delivery to an idle push agent. Everything for its current conversation goes first (one new task per
+   * turn, so the turn's final answer belongs to it). The agent moves to another conversation, or opens a new
+   * one, only once nothing is open in the current one: no task it is working on, no answer it is waiting for.
+   */
+  private deliverToPush(rt: AgentRuntime) {
+    const { results, tasks } = this.pending(rt.id);
+    if (!results.length && !tasks.length) return;
+    let cur = this.sessionOf(rt.id);
+    if (this.opensConversations(rt)) {
+      const resultPlace = (g: Task[]): Place => g[0].from_session ?? cur;
+      const here = (p: Place) => p !== "new" && (p == null || p === cur);
+      if (!results.some((g) => here(resultPlace(g))) && !tasks.some((t) => here(this.placeOfTask(t)))) {
+        if (this.engaged(rt, cur)) return; // the rest waits until the current conversation's work is done
+        const next = [...results.map((g) => ({ id: g[0].id, place: resultPlace(g), task: undefined as Task | undefined })), ...tasks.map((t) => ({ id: t.id, place: this.placeOfTask(t), task: t }))].sort(
+          (a, b) => a.id - b.id,
+        )[0];
+        if (next.place === "new") return void this.openFor(rt, next.task!);
+        this.log(`[${rt.id}] back to conversation ${next.place}`);
+        this.store.setSession(rt.id, next.place!);
+        cur = next.place;
+        this.emitAgent(rt);
+      }
+      this.deliver(
+        rt,
+        results.filter((g) => here(resultPlace(g))),
+        tasks.filter((t) => here(this.placeOfTask(t))).slice(0, 1),
+      );
+      return;
+    }
+    this.deliver(rt, results, tasks.slice(0, 1));
+  }
+
+  /** Something in this conversation is still open: a task delivered into it, or an answer it waits for. */
+  private engaged(rt: AgentRuntime, session: string | null): boolean {
+    if (!session) return false;
+    return this.store.tasksTo(rt.id, "working").some((t) => t.to_session == null || t.to_session === session) || this.store.openFrom(rt.id, session).length > 0;
+  }
+
+  private deliver(rt: AgentRuntime, results: Task[][], tasks: Task[]) {
+    const { text } = this.take(rt.id, results, tasks);
+    if (!text) return;
+    this.setBusy(rt, true);
+    this.log(`deliver to ${rt.id} via ${rt.config.driver}${tasks.length ? ` (task #${tasks[0].id})` : ""}`);
+    rt.driver.send(text).catch((err: Error) => {
+      this.log(`[${rt.id}] send failed: ${err.message}`);
+      this.opts.os.notify(`agentama: could not reach ${rt.id}`, err.message);
+      this.emit("event", { type: "error", agent: rt.id, error: err.message });
+      for (const t of tasks) this.finish(this.store.task(t.id)!, "failed", `Could not deliver to ${rt.id}: ${err.message}`, false);
+      if (rt.status === "busy") this.setIdle(rt);
+    });
+  }
+
+  /** Open a new conversation of the agent for a task, in the folder asked for or the current conversation's. */
+  private openFor(rt: AgentRuntime, task: Task) {
+    const { text } = this.take(rt.id, [], [task]);
+    this.setBusy(rt, true);
+    rt.opening = task.id;
+    const cur = this.sessionOf(rt.id);
+    void (async () => {
+      let folder = task.folder ?? undefined;
+      if (!folder && cur) folder = await rt.driver.folderOf?.(cur).catch(() => undefined);
+      folder ??= rt.config.cwd;
+      this.log(`deliver to ${rt.id} via ${rt.config.driver} (task #${task.id}) in a new conversation${folder ? ` in ${folder}` : ""}`);
+      await rt.driver.openConversation!({
+        text,
+        intro: this.opts.intro?.(rt.id) ?? "",
+        folder,
+        title: `agentama #${task.id} ${short(task.text, 40)}`,
+      });
+      if (rt.opening === task.id) {
+        rt.opening = null;
+        throw new Error("the app did not say which conversation it opened");
+      }
+    })().catch((err: Error) => {
+      rt.opening = null;
+      this.log(`[${rt.id}] could not open a conversation: ${err.message}`);
+      this.opts.os.notify(`agentama: could not start ${rt.id}`, err.message);
+      this.emit("event", { type: "error", agent: rt.id, error: err.message });
+      const t = this.store.task(task.id)!;
+      if (!FINISHED.includes(t.status)) this.finish(t, "failed", `Could not open a new conversation of ${rt.id}: ${err.message}`, false);
+      if (rt.status === "busy") this.setIdle(rt);
+    });
+  }
+
+  /** The human gets notifications; tasks for the human wait on the board until answered there. */
+  private deliverToHuman(rt: AgentRuntime) {
+    const { results, tasks } = this.pending(rt.id);
+    if (!results.length && !tasks.length) return;
+    const now = this.now();
+    for (const group of results) {
+      for (const t of group) this.store.markResultSeen(t.id);
+      const first = group[0];
+      this.opts.os.notify(
+        group.length > 1 ? `agentama: all ${group.length} replies are in` : `agentama: ${first.to_agent} ${first.status === "done" ? "replied" : first.status}`,
+        group.length > 1 ? short(first.text) : `#${first.id} ${short(first.result ?? "")}`,
+      );
+    }
+    for (const t of tasks) {
+      this.store.markDelivered(t.id, now);
+      this.emitTask(this.store.task(t.id)!);
+      this.opts.os.notify(`agentama: ${t.from_agent} asks you`, `#${t.id} ${short(t.text)}`);
+    }
+    this.emit("event", { type: "human_attention" });
+  }
+
+  private setBusy(rt: AgentRuntime, hubTurn: boolean) {
+    rt.status = "busy";
+    rt.busySince = this.now();
+    rt.hubTurn = hubTurn;
+    rt.staleNotified = false;
+    this.emitAgent(rt);
   }
 
   private setIdle(rt: AgentRuntime) {
     rt.status = rt.driver.capabilities.pushes || rt.config.driver === "human" ? "idle" : rt.waiters.size ? "listening" : "away";
     rt.busySince = null;
-    rt.lastWake = null;
-    rt.postedThisTurn = false;
+    rt.hubTurn = false;
+    rt.recovering = false;
     rt.staleNotified = false;
+    rt.attention = null;
     this.emitAgent(rt);
     this.scheduleDispatch();
   }
 
+  /** A turn began in the agent's app. If the hub did not start it, the user did. */
   turnStarted(agentId: string) {
     const rt = this.agent(agentId);
     if (rt.status === "busy") return;
-    rt.status = "busy";
-    rt.busySince = this.now();
-    rt.postedThisTurn = false;
-    rt.lastWake = null;
-    rt.staleNotified = false;
-    this.emitAgent(rt);
+    this.setBusy(rt, rt.recovering);
   }
 
   turnCompleted(agentId: string, result: TurnResult = {}) {
     const rt = this.agent(agentId);
-    const wake = rt.lastWake;
     if (result.error) {
       this.log(`[${agentId}] turn failed: ${result.error}`);
       this.emit("event", { type: "error", agent: agentId, error: result.error });
     }
-    // Fallback: the agent was woken by the hub but never posted. Relay its final output so the conversation does not stall.
-    if (wake && !rt.postedThisTurn) {
+    // Tasks the agent did not answer with reply: its final output is the answer, unless it handed parts of
+    // the task to others and is waiting for them. Only for turns the hub started: a turn the user started
+    // in the app is about something else.
+    if (rt.hubTurn || rt.recovering) {
       const out = (result.output ?? "").trim();
-      const text = out
-        ? out.length > 4000
-          ? out.slice(0, 4000) + " … [truncated]"
-          : out
-        : `(${agentId} finished its turn without replying${result.error ? `: ${result.error}` : ""}.)`;
-      const to = wake.from === SYSTEM ? this.config.lead ?? HUMAN : wake.from;
-      // notify (default): record it, wake nobody — the agent may have decided no reply was needed.
-      // wake: for agents that cannot use the MCP tools, their output IS the reply.
-      const relay = String(rt.config.relay_output ?? "notify");
-      if (relay === "off") {
-        this.setIdle(rt);
-        return;
-      }
-      try {
-        const msg = this.store.insertMessage({
-          thread_id: wake.thread,
-          author: agentId,
-          text,
-          mentions: to && to !== agentId ? [to] : [],
-          mode: relay === "wake" ? "normal" : "notify",
-          urgent: false,
-          kind: "auto",
-          round_id: null,
-          created_at: this.now(),
-        });
-        const thread = this.store.getThread(wake.thread)!;
-        this.afterMessage(msg, thread);
-        this.emit("event", { type: "message", message: msg });
-      } catch (e) {
-        this.log(`fallback reply failed: ${(e as Error).message}`);
+      const cur = this.sessionOf(agentId);
+      const opens = this.opensConversations(rt);
+      for (const t of this.store.tasksTo(agentId, "working")) {
+        if (opens && t.to_session && cur && t.to_session !== cur) continue; // another conversation's task
+        if (this.store.children(t.id).some((c) => !FINISHED.includes(c.status))) continue;
+        const text = out || `(${agentId} finished its turn without an answer${result.error ? `: ${result.error}` : ""}.)`;
+        this.finish(t, result.error && !out ? "failed" : "done", text, true);
       }
     }
     this.setIdle(rt);
   }
 
-  /** Mark an agent's turn as finished by hand (for drivers that cannot detect it). */
-  markDone(agentId: string) {
-    this.turnCompleted(agentId);
-  }
-
   /**
-   * Block until this agent has something to act on, or the timeout passes.
-   * Returns the digest, or null on timeout. Works for any driver.
+   * Block until something is delivered to this agent, or the timeout passes.
+   * Returns the delivery, or null on timeout. Works for any driver.
    */
   wait(agentId: string, timeoutMs: number, signal?: AbortSignal): Promise<string | null> {
     const rt = this.agent(agentId);
-    if (this.store.pendingWake(agentId)) {
-      const text = this.takeInbox(agentId);
-      if (text) return Promise.resolve(text);
-    }
+    const now = this.takeInbox(agentId).text;
+    if (now) return Promise.resolve(now);
     if (signal?.aborted) return Promise.resolve(null);
     return new Promise((resolve) => {
       const giveUp = () => {
         clearTimeout(timer);
         signal?.removeEventListener("abort", giveUp);
-        // Only if still registered: a waiter that already received messages must not be cancelled.
+        // Only if still registered: a waiter that already received something must not be cancelled.
         if (!rt.waiters.delete(waiter)) return;
         if (!rt.waiters.size && rt.status === "listening") rt.status = "away";
         this.emitAgent(rt);
@@ -583,26 +714,23 @@ export class Hub extends EventEmitter {
 
   tick() {
     const now = this.now();
-    for (const r of this.store.openRounds()) {
-      if (r.deadline != null && now >= r.deadline) this.closeRound(r, "deadline passed");
-    }
     for (const rt of this.agents.values()) {
       if (rt.status === "busy" && rt.busySince != null && !rt.staleNotified && now - rt.busySince > this.config.staleAfterMinutes * 60_000) {
         rt.staleNotified = true;
         const mins = Math.round((now - rt.busySince) / 60_000);
-        this.opts.os.notify(`agent-hub: ${rt.id} may be stuck`, `Busy for ${mins} min with no turn end.`);
+        this.opts.os.notify(`agentama: ${rt.id} may be stuck`, `Busy for ${mins} min with no turn end.`);
         this.emit("event", { type: "stale", agent: rt.id, minutes: mins });
       }
-      if (
-        !rt.driver.capabilities.pushes &&
-        rt.config.driver !== "human" &&
-        rt.pendingSince != null &&
-        !rt.pendingNotified &&
-        now - rt.pendingSince > this.config.pullNotifyAfterSeconds * 1000 &&
-        this.store.pendingWake(rt.id)
-      ) {
+      if (rt.driver.capabilities.pushes || rt.config.driver === "human") continue;
+      if (!this.hasPending(rt.id)) {
+        rt.pendingSince = null;
+        rt.pendingNotified = false;
+        continue;
+      }
+      rt.pendingSince ??= now;
+      if (!rt.pendingNotified && now - rt.pendingSince > this.config.pullNotifyAfterSeconds * 1000) {
         rt.pendingNotified = true;
-        this.opts.os.notify(`agent-hub: ${rt.id} has unread messages`, `Tell ${rt.id} to check its agent-hub inbox.`);
+        this.opts.os.notify(`agentama: ${rt.id} has something waiting`, `Tell ${rt.id} to check its agentama inbox.`);
         this.emit("event", { type: "pull_pending", agent: rt.id });
       }
     }
@@ -612,47 +740,78 @@ export class Hub extends EventEmitter {
     this.emit("event", { type: "agent", agent: this.agentView(rt) });
   }
 
+  private emitTask(t: Task) {
+    this.emit("event", { type: "task", task: t });
+  }
+
   agentView(rt: AgentRuntime) {
     return {
       id: rt.id,
       role: rt.config.role ?? null,
       driver: rt.config.driver,
+      app: appOf(rt.config),
+      cwd: rt.config.cwd ?? null,
+      pushes: rt.driver.capabilities.pushes,
+      newConversations: this.opensConversations(rt),
+      mcpSeenAt: rt.mcpSeenAt,
       status: rt.status,
       busySince: rt.busySince,
-      pendingWake: this.store.pendingWake(rt.id),
-      session: this.store.session(rt.id) ?? rt.config.session ?? null,
+      attention: rt.attention,
+      pending: this.hasPending(rt.id),
+      session: this.sessionOf(rt.id),
     };
   }
 
   snapshot() {
     return {
-      lead: this.config.lead ?? null,
       agents: [...this.agents.values()].map((rt) => this.agentView(rt)),
-      groups: this.config.groups,
-      threads: this.store.listThreads().map((t) => ({
-        ...t,
-        participants: this.store.participants(t.id),
-        messages: this.store.messageCount(t.id),
-        openRounds: this.store.openRounds(t.id).map((r) => ({
-          id: r.id,
-          targets: r.targets,
-          submitted: this.store.roundSubmissions(r.id).map((m) => m.author),
-          deadline: r.deadline,
-        })),
-      })),
+      tasks: this.store.listTasks(),
     };
   }
 
-  listThreadsFor(agentId: string) {
-    const mine = new Set(this.store.threadsOf(agentId));
-    return this.store.listThreads().map((t) => ({
-      id: t.id,
-      title: t.title,
-      mine: mine.has(t.id),
-      unread: mine.has(t.id)
-        ? this.store.messages(t.id, this.store.cursor(agentId, t.id)).filter((m) => m.author !== agentId && this.visibleTo(m, agentId)).length
-        : 0,
-      openRound: this.store.openRounds(t.id).some((r) => r.targets.includes(agentId)),
-    }));
+  /** Open tasks an agent sent or has to do. */
+  tasksOf(agentId: string): { mine: Task[]; sent: Task[] } {
+    const open = this.store.listTasks(0);
+    return { mine: open.filter((t) => t.to_agent === agentId), sent: open.filter((t) => t.from_agent === agentId) };
+  }
+}
+
+function label(t: Task): string {
+  return t.status === "done" ? "Reply to your task" : t.status === "failed" ? "Your task failed:" : "Your task was canceled:";
+}
+
+function short(s: string, n = 120): string {
+  const one = s.replace(/\s+/g, " ").trim();
+  return one.length > n ? one.slice(0, n) + "…" : one;
+}
+
+/** The app an agent lives in, for setup help. */
+export function appOf(cfg: AgentConfig): string {
+  if (cfg.app) return String(cfg.app);
+  if (cfg.driver === "codex-desktop") return "codex";
+  if (cfg.driver === "antigravity") return "antigravity";
+  if (cfg.driver === "exec" && cfg.preset === "claude-code") return "claude-code";
+  if (cfg.driver === "human") return "human";
+  return "other";
+}
+
+/** An absolute folder that exists (~ allowed). */
+function checkFolder(f: string): string {
+  const p = f.trim().replace(/^~(?=$|\/)/, homedir());
+  if (!isAbsolute(p)) throw new HubError(`folder must be an absolute path: ${f}`);
+  if (!existsSync(p) || !statSync(p).isDirectory()) throw new HubError(`No such folder: ${p}`);
+  return p;
+}
+
+export const AGENT_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+/** Check an agent definition before it joins. */
+export function validateAgent(id: string, cfg: AgentConfig, drivers: Record<string, unknown>) {
+  if (!AGENT_ID_RE.test(id)) throw new HubError(`Invalid name "${id}": use letters, digits, - or _ (max 40)`);
+  if (id === "all" || id === SYSTEM) throw new HubError(`"${id}" is reserved`);
+  if (!cfg || typeof cfg.driver !== "string" || !drivers[cfg.driver]) throw new HubError(`Unknown driver "${cfg?.driver}"`);
+  if (cfg.driver === "human") throw new HubError(`The "human" driver is reserved for the owner`);
+  if ((cfg.driver === "codex-desktop" || cfg.driver === "antigravity") && !cfg.session) {
+    throw new HubError(`${cfg.driver} needs a session (the ${cfg.driver === "antigravity" ? "conversation" : "thread"} to deliver into)`);
   }
 }

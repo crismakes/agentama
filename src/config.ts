@@ -1,16 +1,21 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import YAML from "yaml";
 
 export interface AgentConfig {
   /** Driver id: exec | codex-desktop | antigravity | manual | pull | human */
   driver: string;
+  /** Which app the agent lives in (claude-code | codex | antigravity | other); used for setup help. */
+  app?: string;
   /** Free-text role, shown to other agents (e.g. "developer", "reviewer"). */
   role?: string;
   /** Native session / thread id in the agent's own harness, if the driver needs one. */
   session?: string;
-  /** Working directory for drivers that spawn processes. */
+  /** Working directory for drivers that spawn processes; the default folder for new conversations. */
   cwd?: string;
+  /** Each new task opens a new conversation (default: yes, where the driver can). false: all go to `session`. */
+  new_conversations?: boolean;
   /** exec driver: preset name (e.g. "claude-code") or explicit command. */
   preset?: string;
   command?: string[];
@@ -20,16 +25,13 @@ export interface AgentConfig {
 
 export interface HubConfig {
   port: number;
-  /** Agent id of the lead. Conclusions and round results are routed to it. */
-  lead?: string;
-  /** Agent-authored messages allowed in a thread before a human must step in. */
-  maxAgentTurns: number;
+  /** How deep a chain of tasks may go (A asks B, B asks C, …) before the hub refuses: stops agents ping-ponging. */
+  maxTaskDepth: number;
   /** Minutes an agent may stay busy before the human is alerted. */
   staleAfterMinutes: number;
-  /** Seconds a pull-driver agent may leave a wake-worthy message unread before the human is notified. */
+  /** Seconds a pull-driver agent may leave a delivery waiting before the human is notified. */
   pullNotifyAfterSeconds: number;
   agents: Record<string, AgentConfig>;
-  groups: Record<string, string[]>;
   dataDir: string;
   configPath?: string;
 }
@@ -48,8 +50,40 @@ export function findConfig(start = process.cwd()): string | undefined {
   }
 }
 
+/** Where the hub keeps its config when no project has an agent-hub.yaml. */
+export function defaultConfigPath(): string {
+  return join(process.env.AGENTAMA_HOME ?? join(homedir(), ".agentama"), CONFIG_FILE);
+}
+
+const STARTER = `# agentama: add and connect agents from the agentama app, or edit this file.
+port: 7420
+data_dir: ./data
+agents: {}
+`;
+
+/** Create the default config if it does not exist. Returns its path. */
+export function ensureDefaultConfig(): string {
+  const p = defaultConfigPath();
+  if (!existsSync(p)) {
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, STARTER);
+  }
+  return p;
+}
+
+/** Edit the config file in place (comments and unknown keys are kept). */
+export function editConfigFile(path: string, edit: (doc: YAML.Document) => void) {
+  const doc = existsSync(path) ? YAML.parseDocument(readFileSync(path, "utf8")) : new YAML.Document({});
+  if (doc.errors.length) throw new Error(`Cannot update ${path}: ${doc.errors[0].message}`);
+  if (!YAML.isMap(doc.contents)) doc.contents = doc.createNode({}) as any;
+  edit(doc);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, doc.toString());
+}
+
 export function loadConfig(path?: string): HubConfig {
-  const configPath = path ? resolve(path) : findConfig();
+  const fallback = defaultConfigPath();
+  const configPath = path ? resolve(path) : (findConfig() ?? (existsSync(fallback) ? fallback : undefined));
   const raw = configPath ? (YAML.parse(readFileSync(configPath, "utf8")) ?? {}) : {};
   return normalizeConfig(raw, configPath);
 }
@@ -65,23 +99,12 @@ export function normalizeConfig(raw: any, configPath?: string): HubConfig {
   }
   if (!agents[HUMAN]) agents[HUMAN] = { driver: "human", role: "the human owner; makes final decisions" };
 
-  const groups: Record<string, string[]> = {};
-  for (const [g, members] of Object.entries<any>(raw.groups ?? {})) {
-    if (agents[g]) throw new Error(`Group "${g}" has the same name as an agent`);
-    groups[g] = (members ?? []).map(String);
-    for (const m of groups[g]) if (!agents[m]) throw new Error(`Group "${g}" lists unknown agent "${m}"`);
-  }
-  const lead = raw.lead ? String(raw.lead) : undefined;
-  if (lead && !agents[lead]) throw new Error(`lead "${lead}" is not a configured agent`);
-
   return {
     port: Number(raw.port ?? 7420),
-    lead,
-    maxAgentTurns: Number(raw.max_agent_turns ?? 20),
+    maxTaskDepth: Number(raw.max_task_depth ?? 6),
     staleAfterMinutes: Number(raw.stale_after_minutes ?? 30),
     pullNotifyAfterSeconds: Number(raw.pull_notify_after_seconds ?? 60),
     agents,
-    groups,
     dataDir: resolve(base, String(raw.data_dir ?? ".agent-hub")),
     configPath,
   };

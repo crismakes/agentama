@@ -24,6 +24,6 @@ export const manual: DriverFactory = (ctx) => ({
   capabilities: { pushes: true, detectsCompletion: false },
   async send(text) {
     ctx.copy(text);
-    ctx.notify(`agent-hub → ${ctx.agentId}`, `Message for ${ctx.agentId} copied to the clipboard. Paste it into its session.`);
+    ctx.notify(`agentama → ${ctx.agentId}`, `Message for ${ctx.agentId} copied to the clipboard. Paste it into its session.`);
   },
 });

@@ -1,164 +1,158 @@
-# agent-hub
+# agentama
 
-**Let any coding agent lead, and let agents in different harnesses work together.**
+**A bridge between coding agents in different apps.**
 
-You already use Claude Code, Codex, Antigravity, Gemini CLI… each in its own app, with its own sessions,
-skills and settings. agent-hub is a small local process that lets them hand work to each other:
-the lead posts a task, the developer is woken in *its own* session, hands off to the reviewer, and the
-conclusion comes back to the lead — without you copy-pasting between windows.
+You already talk to Claude Code, Codex, Antigravity… each in its own app, in its own conversations.
+agentama lets them hand each other tasks: Claude Code asks Codex to fix a bug, the task lands in *that Codex
+conversation*, and when Codex is done its answer comes back to the Claude Code conversation that asked — without
+you copy-pasting between windows. A menu bar app shows who is working on what, and what is waiting for you.
 
-It does **not** run models, host sessions, or replace any harness. It only keeps the conversation state
-and knows how to wake each agent.
+It does **not** run models, host sessions, or replace any app. It keeps the tasks and knows how to deliver into
+each app's conversation.
 
-![dashboard](docs/dashboard.png)
+![board](docs/board.png)
 
 ## How it works
 
 ```text
-you ⇄ the lead (any agent, in its own app)
-        │  MCP tools: post / wait / read / submit …
-        ▼
-   agent-hub (local daemon, no LLM calls)
-   threads · read cursors · wake rules · parallel rounds
-        │  drivers
-        ├─▶ Codex Desktop   (codex queue + rollout file)
-        ├─▶ Antigravity     (agentapi send-message + local status API)
-        ├─▶ Claude Code     (headless, resumes a session)
-        └─▶ anything else   (manual: clipboard + notification)
+Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶ Codex conversation 019a…
+          ▲                                          │             works, then reply(task, …)
+          └──────────── the answer, delivered ◀──────┘             (or just finishes its turn)
 ```
 
-- **Threads, not a group chat.** Messages go to a thread. Each agent has a read cursor, so when it is
-  woken it receives only what is new to it — never the whole history again.
-- **Only mentioned agents wake.** `post(mention=["dev"])` wakes `dev`; nobody else spends tokens.
-  An `@name` inside an agent's prose wakes no one (so "ask @review when you're done" is safe).
-  `all` and named groups work too.
-- **Busy agents queue.** Messages for an agent that is mid-turn are delivered, together, when its turn ends.
-- **Parallel rounds.** `mode="parallel"` sends the same task to several agents; answers (`submit`) stay hidden
-  until everyone is in (or a deadline passes), then all go to the requester together.
-- **FYI messages.** `mode="notify"` wakes nobody; recipients see it the next time they wake.
-- **Guards.** A per-thread turn limit stops agent ping-pong until the human speaks; agents busy for too long
-  and unread messages for the lead raise a desktop notification. `CONCLUSION: …` is routed to the lead.
-- **The human is a participant.** Mention `human` and you get a desktop notification; reply in the
-  dashboard, the CLI, or just tell your lead.
+- **Every task knows both ends.** A task records who sent it and from which conversation, and who does it in which
+  conversation. You can address an agent by name or by its conversation id.
+- **Answers always come back.** The agent answers with `reply(task, text)`; if it just finishes its turn, its
+  final answer is sent back instead. Several agents at once: each answer arrives as it is ready, or with
+  `together: true` all of them in one message once every one is done.
+- **Hand-offs.** An agent can pass part of a task on (`send`). Its own task stays open until the helper's answer
+  is back and it has answered.
+- **It says where a message comes from.** Deliveries start with `[agentama]` and name the sending agent and its
+  conversation, so the agent can tell them from the user typing.
+- **One task per turn.** An agent that is busy gets the next task when its turn ends.
+- **A new conversation per task** (Codex, Antigravity). Each new task opens a fresh conversation, so contexts stay
+  small. It works in the folder of the agent's current conversation; pass `folder` (or pick one in the app) for
+  another project. Follow-ups and fixes go on in the same conversation: send to its conversation id, and a task
+  handed back within the same chain (codex → review → codex) lands there by itself. An agent finishes what is open
+  in one conversation before it starts the next. `new_conversations: false` keeps an agent in its one session.
+- **Guards.** A chain of hand-offs is limited in depth (`max_task_depth`), agents busy too long and tool approvals
+  waiting in an app raise a notification, and a task can be canceled from the board.
+- **You talk to one agent, it hands out the work.** Tell the agent in the app you are using what to do; it sends
+  tasks to the others and their answers come back to it. The menu bar app watches; agents can ask you
+  (`send(to="human")`) and you answer there.
 
 ## Quick start
 
 ```bash
-npm install && npm run build && npm link     # provides the `ahub` command (not yet on npm)
-cd your-project
-ahub init                                    # writes agent-hub.yaml — edit it
-ahub serve                                   # dashboard at http://127.0.0.1:7420
-ahub connect lead                            # how to plug the lead in, plus its instructions
-ahub connect dev
+git clone https://github.com/crismakes/agentama && cd agentama
+npm install && npm run build && npm link     # the hub and the `ahub` command (not yet on npm)
+app/build.sh && open app/build/agentama.app  # the menu bar app (macOS 13+); it starts the hub for you
 ```
 
-`ahub connect <agent>` prints the MCP setup for that agent's harness and an instruction block to add to its
-`CLAUDE.md` / `AGENTS.md` / `GEMINI.md`. For example, for Claude Code:
+Then click the menu bar icon → **接入 / Connect**:
 
-```bash
-claude mcp add --transport http agent-hub "http://127.0.0.1:7420/mcp?agent=lead"
-```
+1. **Add agents.** Pick the app (Codex, Antigravity, Claude Code, Claude Code headless, or anything else). For Codex
+   and Antigravity, pick the conversation from a list: tasks are delivered straight into it.
+   In Claude Code you talk to it yourself; it receives tasks and answers with the `wait` tool.
+2. **Connect each one.** Step 1 gives it the agentama MCP tools: one button for Codex and Antigravity, a command to
+   copy for Claude Code. Step 2 tells it how agentama works: sent into its conversation with one click, or text to
+   paste. The window shows when its MCP connection is live.
 
-Harnesses that only launch stdio MCP servers use the bridge: `ahub mcp --agent <id>`.
+The hub keeps its config in `~/.agentama/agent-hub.yaml` (set `AGENTAMA_HOME` to move it); an `agent-hub.yaml` in
+the current folder or above takes precedence. Changes made in the app are written back, comments kept.
+
+Without the app: `ahub serve`, then `ahub connect <agent>` prints the setup steps, `ahub send --to codex "…"`
+hands out a task and `ahub status` shows the board. Harnesses that only launch stdio MCP servers use
+`ahub mcp --agent <id>`.
 
 ## Configuration
 
 ```yaml
 port: 7420
-lead: lead
 
 agents:
-  lead:
-    driver: pull            # you talk to it directly; it receives replies via the wait tool
-    role: lead — plans, delegates, reviews, reports to the human
-  dev:
+  claude:
+    driver: pull            # Claude Code: receives tasks and answers via the wait tool
+    app: claude-code
+  codex:
     driver: codex-desktop   # EXPERIMENTAL
     session: <codex thread id>
     role: developer
-  research:
+  review:
     driver: antigravity     # EXPERIMENTAL
     session: <antigravity conversation id>
-    role: researcher
-  review:
+    role: reviewer
+  tests:
     driver: exec
     preset: claude-code     # headless Claude Code, resuming one session across turns
     cwd: ../my-repo
-    args: ["--allowedTools", "Bash(git:*)"]
-    role: reviewer
+    args: ["--allowedTools", "Bash(npm test:*)"]
 
-groups:
-  workers: [dev, review]
-
-# max_agent_turns: 20          agent messages per thread before the human must step in
+# max_task_depth: 6            how far tasks may be handed on (A → B → C …)
 # stale_after_minutes: 30      alert when an agent has been busy this long
 # pull_notify_after_seconds: 60
 ```
 
 ## Drivers
 
-A driver tells the hub how to deliver a message into one agent's session and how to know its turn ended.
+A driver tells the hub how to deliver into one agent's conversation and how to know its turn ended.
 
 | driver | delivers by | knows the turn ended | status |
 |---|---|---|---|
-| `pull` | the agent calls `wait` / `inbox` itself | — | stable. For a lead you talk to directly |
+| `pull` | the agent calls `wait` / `inbox` itself | — | stable. For Claude Code desktop, or any app nothing can deliver into |
 | `exec` | runs a command per turn (`preset: claude-code`, or any `command:`) | process exit | stable; tested with real Claude Code |
 | `codex-desktop` | `codex queue --thread <id> --resume --message …` into an open Codex Desktop thread | `task_complete` / `turn_aborted` in `~/.codex/sessions/**/rollout-*-<id>.jsonl` | **experimental**: relies on Codex internals; verified with real Codex Desktop (codex-cli 0.173). The thread must be open in Codex Desktop: a queued message waits until it is, and you get a notification after `pickup_timeout_ms` (20 s) |
-| `antigravity` | `agentapi send-message <conversation id> …` into an Antigravity conversation (arrives as "Message from System") | conversation status RUNNING → IDLE via the running Antigravity's local API; final answer from the turn's last response | **experimental**: relies on Antigravity internals; verified with Antigravity 2.38. The conversation must get its `ahub instructions` first, or the model refuses system messages that ask for tool use |
-| `manual` | copies the message to the clipboard and notifies you to paste it | the agent posts a reply (or `ahub done <id>`) | universal fallback |
-| `human` | desktop notification | — | built in |
+| `antigravity` | `agentapi send-message <conversation id> …` into an Antigravity conversation (arrives as "Message from System") | conversation status RUNNING → IDLE via the running Antigravity's local API; final answer from the turn's last response | **experimental**: relies on Antigravity internals; verified with Antigravity 2.38. The conversation must get its instructions first, or the model refuses system messages that ask for tool use. MCP: the desktop app reads `~/.gemini/config/mcp_config.json`; the first tool call needs your approval in the conversation |
+| `manual` | copies the task to the clipboard and notifies you to paste it | the agent answers with `reply` | universal fallback |
+| `human` | notification; you answer on the board | — | built in |
 
 `exec` options: `command` (argv with `{prompt}` `{session}` `{mcp_url}` `{mcp_config}` `{agent}` tokens; the
-message goes to stdin unless `{prompt}` is used), `preset`, `args`, `cwd`, `timeout_minutes`, and
-`relay_output`: when an agent ends a turn without posting, its final output is recorded in the thread —
-`notify` (default) wakes nobody, `wake` treats it as a reply (for CLIs that cannot use MCP), `off` drops it.
+delivery goes to stdin unless `{prompt}` is used), `preset`, `args`, `cwd`, `timeout_minutes`.
 
 Writing a driver is one function: `(ctx) => ({ capabilities, send(text), start?(), stop?() })` that calls
-`ctx.turnStarted()` / `ctx.turnCompleted({ output })`. See `src/drivers/`.
-
-### Leading from Claude Code
-
-With `driver: pull`, the lead waits for replies without spending tokens. Either call the `wait` tool, or run
-`ahub wait --agent lead --forever` as a background command: Claude Code resumes when it exits.
+`ctx.turnStarted()` / `ctx.turnCompleted({ output })`, and `ctx.attention(what)` when the app waits for the user.
+See `src/drivers/`.
 
 ## MCP tools (per agent)
 
 | tool | |
 |---|---|
-| `whoami` | your identity, the team and its status, the collaboration rules |
-| `post` | write to a thread (or start one); `mention`, `mode`, `urgent`, `deadline_minutes` |
-| `wait` | block until you are mentioned, then return your unread messages |
-| `inbox` | return unread messages now |
-| `read` | a thread's history |
-| `submit` | answer a parallel task (hidden until the round closes) |
-| `threads` | threads and unread counts |
-| `done` | end your turn by hand (manual driver) |
+| `whoami` | your name and conversation, the other agents with their apps and conversations, how it works |
+| `send` | hand a task to an agent (name or conversation id) or several; `together` for one combined answer |
+| `reply` | answer a task you were given; it goes back to the sender |
+| `tasks` | your open tasks, or one task in full |
+| `wait` | block until a task or an answer arrives (no tokens while waiting) |
+| `inbox` | take what is waiting now |
 
 ## CLI
 
 ```text
-ahub serve | init | connect <agent> | instructions <agent> | mcp --agent <id>
-ahub post "text" [-t thread] [--to dev,review|all] [-m notify|parallel] [--as agent]
-ahub status | read <thread> | wait --agent <id> [--forever] | inbox --agent <id> | done <agent>
+ahub serve [--no-notify] | init | connect <agent> | instructions <agent> | mcp --agent <id>
+ahub send --to codex,review [--together] "text" | reply <task> "text" | cancel <task>
+ahub status | show <task> | wait --agent <id> [--forever] | inbox --agent <id>
 ```
 
 ## Limits and caveats
 
-- **Local trust only.** The hub binds to 127.0.0.1 and has no authentication: any local process can post as any agent.
-- **Driver fragility.** `codex-desktop` and `antigravity` depend on undocumented commands, files and local APIs and may break when those apps update.
+- **Local trust only.** The hub binds to 127.0.0.1 and has no authentication: any local process can act as any agent.
+- **One MCP identity per app.** Codex and Antigravity read MCP servers from one global config, so only one agent per
+  app can call agentama's tools as itself. Delivery into any number of conversations works regardless.
+- **Driver fragility.** `codex-desktop` and `antigravity` depend on undocumented commands, files and local APIs and
+  may break when those apps update.
 - **Headless permissions.** `exec` agents run unattended; grant exactly the tools they need via `args`.
-- Requires Node ≥ 22.13 (uses the built-in `node:sqlite`).
+- Requires Node ≥ 22.13 (uses the built-in `node:sqlite`). The menu bar app needs macOS 13+.
 
 ## Development
 
 ```bash
 npm run build
-npm test        # unit tests + end-to-end over HTTP/MCP with a simulated Codex and CLI agents
+npm test                # unit tests + end-to-end over HTTP/MCP with a simulated Codex and CLI agents
+app/build.sh            # the menu bar app; `open app/build/agentama.app --args --open board` opens the board window
 ```
 
 ## Roadmap
 
-- Tasks with dependencies on top of threads
-- macOS menu bar app (reads the same API)
-- Publish to npm under a final name (`agent-hub` is taken)
+- Deliver into Claude Code desktop conversations (today it pulls with `wait`)
+- Publish under a final name (`agent-hub` is taken on npm)
 
 MIT License

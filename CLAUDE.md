@@ -1,34 +1,59 @@
 # agentama (package currently named agent-hub, CLI `ahub`)
 
-A lightweight, open-source coordination layer for coding agents that live in different harnesses
-(Claude Code, Codex Desktop, Antigravity, Gemini CLI, …). Any agent can be the lead. The hub keeps
-conversation state and wakes agents; it never runs models or hosts sessions.
+A lightweight, open-source bridge between coding agents that live in different apps (Claude Code, Codex Desktop,
+Antigravity, Gemini CLI, …): they hand each other tasks, and answers come back to the conversation that asked.
+The hub keeps tasks and delivers into each app's conversation; it never runs models or hosts sessions. A macOS menu
+bar app shows the board and notifies the human.
 
 ## Design decisions (and why)
 
-- **Hub manages state, not execution.** OpenAgents-style hosting of every harness was rejected as too heavy.
-  Agents keep working in their own apps/sessions; the human can always step into any of them directly.
-- **The human talks to the lead in the lead's own app.** No separate chat UI as the input. The dashboard /
-  future menu bar app is for overview and notifications (human may post there too, e.g. broadcasts).
-- **Threads + per-agent read cursors.** Delivery is 1:1 per session, but conversations are many-to-many:
-  each agent gets only the messages new to it (delta context, saves tokens).
-- **Only explicit `mention` wakes agents.** `@name` inside an agent's prose wakes nobody (a live run showed
-  "ask @review when done" waking review too early). Text `@name` parsing applies to the human only.
-- **Deterministic coordination, no LLM in the hub.** Wake rules, queues, turn limits, parallel-round
-  barriers, stale alerts are plain code. Judgment stays with agents.
-- **Fallback relay is FYI by default.** If a woken agent ends its turn without posting, its final output is
-  recorded with mode=notify (wakes nobody). `relay_output: wake` for CLIs that cannot use MCP.
+- **It is an open-source product, not our demo.** A new user must get from installing to working agents in the
+  menu bar app without editing YAML or reading source.
+- **A bridge, not a team (decided 2026-12-06).** The owner talks to each agent in its own app; what was missing is
+  agents reaching each other. So: no lead, no groups, no threads, no @mentions. The unit is a **task** that records
+  sender + sender's conversation id and assignee + assignee's conversation id. Agents are addressed by name or
+  conversation id.
+- **Answers always go back to the sender.** `reply(task, text)`, or — for a turn the hub started — the turn's final
+  output. Several recipients: each answer as it comes, or `together` (one delivery once all are finished).
+  This replaced "fallback relay is FYI by default", which left the asker without the answer.
+- **Hand-offs keep the parent open.** `send` while working on task X makes a child of X; X is not closed by a turn end
+  while a child is open. Depth is limited (`max_task_depth`) instead of a per-thread turn limit.
+- **One new task per turn for push agents,** so a turn's final output belongs to one task. Answers to the agent's
+  own tasks may ride along.
+- **A new conversation per task (decided 2026-12-07),** where the driver can open one (Codex, Antigravity): one long
+  conversation costs tokens on every turn and mixes unrelated work. Folder: the sender's `folder`, else the agent's
+  current conversation's, else `cwd`. Same matter, same conversation: `to=<conversation id>`, or a task whose chain
+  already went through that agent's conversation (hand-back). The agent moves to another conversation only once
+  nothing is open in the current one (no task working, no answer awaited), so drivers watch one conversation at a time.
+  Each new conversation starts with the agent's instruction block. `new_conversations: false` turns it off.
+- **Turns the user starts in the app close nothing.** Only hub-started turns turn final output into answers.
+- **Deliveries say where they come from** (`[agentama] … not from the user typing here`, sender + conversation id):
+  Codex gets them as ordinary user messages, so the text is the only marker.
+- **Deterministic, no LLM in the hub.** Routing, queues, depth limit, stale alerts are plain code.
 - **Drivers degrade to `manual`** (clipboard + notification) so any harness works on day one.
-- **Interfaces: MCP (Streamable HTTP, identity via `?agent=`) + CLI.** stdio bridge for stdio-only clients.
-  Claude-specific features (hooks, slash commands) are optional extras, never core.
+- **Interfaces: MCP (Streamable HTTP, identity via `?agent=`, server name `agentama`) + CLI + HTTP API** for the app.
+  stdio bridge for stdio-only clients. Claude-specific features are optional extras, never core.
+- **Native menu bar app instead of a web dashboard (decided 2026-12-06).** The human works in the agents' apps;
+  agentama only needs a glanceable board and notifications. No task composer in the app (removed 2026-12-07): the
+  owner tells one agent what to do and it hands out the work (`ahub send` and `POST /api/tasks` remain). The hub's JSON API stays, so other UIs can be built.
 
 ## Layout
 
-- `src/hub.ts` — all coordination logic (post, wake/dispatch, rounds, wait, limits)
-- `src/store.ts` — SQLite via built-in `node:sqlite` (Node ≥ 22.13)
+- `src/hub.ts` — all routing logic (send, reply, cancel, delivery, turn ends, wait, stale/pull alerts)
+- `src/store.ts` — SQLite via built-in `node:sqlite` (Node ≥ 22.13): `tasks`, `agent_state`
 - `src/drivers/` — `pull`, `exec` (preset `claude-code`), `codex-desktop`, `antigravity` (both experimental), `manual`, `human`
-- `src/server.ts` — HTTP: `/mcp`, `/api/*`, SSE `/api/events`, dashboard; `src/mcp.ts` — MCP tools
-- `src/cli/index.ts` — `ahub` CLI; `templates/` — lead/member instruction blocks; `dashboard/index.html`
+- `src/server.ts` — HTTP: `/mcp`, `/api/*` (state, tasks, agents, setup, connect, install-mcp), SSE `/api/events`;
+  `src/mcp.ts` — MCP tools `whoami send reply tasks inbox wait`
+- `src/connect.ts` — per-agent setup steps (MCP command or config entry, instructions), `installMcp` for Codex and
+  Antigravity; shared by `ahub connect` and the app
+- `src/discover.ts` — local, read-only probes for the setup window: installed apps, Codex threads (`state_*.sqlite`,
+  fallback `session_index.jsonl`), Antigravity conversations (its local API)
+- `src/cli/index.ts` — `ahub` CLI; `templates/agent.md` — the instruction block every agent gets
+- `app/` — SwiftUI menu bar app (`MenuBarExtra`, macOS 13+): board (queued / working / needs you / finished), task
+  detail with reply and cancel, connect window (add agent from detected apps and conversations, connect
+  steps), native notifications from SSE. Starts `ahub serve --no-notify` if no hub answers; `app/build.sh` makes
+  `build/agentama.app` (ad-hoc signed). Dev flags: `--open board|connect`, `--task <id>`, `--add`.
+  zh when the system prefers Chinese, en otherwise.
 - `test/` — unit tests with fake drivers; e2e over HTTP/MCP with simulated Codex rollout and CLI agents
 
 ## Commands
@@ -36,11 +61,13 @@ conversation state and wakes agents; it never runs models or hosts sessions.
 ```bash
 npm install && npm run build && npm test
 npm link            # puts `ahub` on PATH
+app/build.sh        # menu bar app → app/build/agentama.app
 ```
 
 ## The owner's real workflow (the first target)
 
-Claude Code (desktop, Code tab) as lead; Codex Desktop as developer; Antigravity for review/verification/research.
+Claude Code (desktop, Code tab) where the owner plans and hands out work; Codex Desktop as developer; Antigravity for
+review/verification/research, each in its own app and conversations.
 Today Antigravity drives Codex by hand with:
 `codex queue --thread <THREAD_ID> --resume --message '<task>'` (avoids the `already has an active writer` lock
 that `codex exec resume` hits when the thread is open in Codex Desktop), then reads
@@ -62,6 +89,25 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
 - `task_complete` usually follows the final reply within 1 s, but waits for Desktop's `node_repl` `turn_ended`
   hook (timeout 600 s); in a freshly loaded thread that took ~3.5 min once.
 - Sanitized real records: `test/fixtures/codex-rollout-desktop.jsonl`.
+- New threads from outside (verified 2026-12-07, codex-cli 0.174): `codex exec --json -C <dir> <prompt>` makes a thread
+  (`source = exec` in `state_5.sqlite`) that Codex Desktop lists and drives through `codex queue` like its own;
+  stdout has `{"type":"thread.started","thread_id":…}`. The driver runs a short bootstrap turn with the instructions,
+  then `open -g codex://threads/<id>` so Desktop loads the thread: the queued task started 4 s later. Model and
+  reasoning effort are copied from the current thread. Open: exec threads are recorded read-only/`on-request`
+  while the owner's own Desktop threads are `disabled`/`never`; whether Desktop applies the thread's record or its
+  own setting to queued turns that write files is untested. Deep link `codex://threads/new` exists (params unknown).
+- `codex mcp add` while Codex Desktop runs: an open thread does not get the new MCP server (verified 2026-12-06).
+  The model then called the hub itself with a node script (MCP SDK), which needs network outside the sandbox, so
+  each call waited for the user's approval in Codex. After quitting and reopening Codex Desktop the same thread had
+  `mcp__agentama__*` tools and called `whoami`/`reply` natively (verified 2026-12-06). Each call still waited for the
+  user's approval in Codex (an approval box; nothing in the rollout). "Always allow" writes
+  `[mcp_servers.agentama.tools.<tool>] approval_mode = "approve"`; for the whole server there is
+  `default_tools_approval_mode = "approve"` in `[mcp_servers.agentama]` (key found in the Codex binary and in
+  `codex mcp get` output; not yet verified live). The app sets that only from its own
+  button ("不再逐次询问", `POST /api/agents/:id/allow-tools`), never as part of install: it turns off a safety prompt. After a restart Desktop
+  loads a thread only when it is opened: queued messages wait until then.
+- A Codex agent once called `wait` after replying and blocked its turn for minutes, delaying the next delivery.
+  `wait` now returns at once for agents agentama delivers into.
 
 ### Antigravity facts (verified 2026-12-05, Antigravity.app 2.38.0)
 
@@ -82,21 +128,40 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
   running. `GetCascadeTrajectorySteps {cascadeId, stepOffset}` → steps; final answer = last non-empty
   `plannerResponse.response`. Multi-step tool turns stay RUNNING throughout. Cancel → IDLE with `USER_CANCELED` and
   the planner step `CORTEX_STEP_STATUS_CANCELED`.
+- `agy --hub` (left running by the `agy` CLI) is a second language server with its own `hub_<port>.json` in the same
+  daemon dir. It sees the same conversations but runs them apart from the desktop app (step counts differ). The
+  driver prefers the server whose process is not `agy`; the newest file alone is not enough.
+- MCP: the desktop app reads `~/.gemini/config/mcp_config.json` (`{"mcpServers": {"x": {"url": …}}}`, Streamable
+  HTTP, `serverUrl` also accepted; `agy mcp add` writes the same file) and picked up a change without a restart.
+  `GetMcpServerStates` shows `MCP_SERVER_STATUS_READY` + tools. The model calls tools via `call_mcp_tool`.
+- First use of an MCP tool needs the user's approval: the turn stays RUNNING and a `CORTEX_STEP_TYPE_GENERIC` step
+  sits in `CORTEX_STEP_STATUS_WAITING` with `requestedInteraction.permission.resource {action: "mcp", target:
+  "agent-hub/whoami"}`. The driver notifies the human once per such step.
 - Conversations are SQLite (`conversations/<id>.db`) with protobuf step blobs; `conversation_summaries.db` lags the API. Use the API.
 - Real step data: `test/fixtures/antigravity-steps.json`.
+- New conversations (verified 2026-12-07): `agentapi new-conversation [--title=] <prompt>` opens one and runs the
+  prompt as its first USER_INPUT, but attaches no workspace (not even the caller's cwd), so the folder goes into the
+  text. Connect `StartCascade {source: "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE", workspaceUris: [...]}` does
+  attach one, but `send-message` into such an empty conversation was silently dropped, and posting as the user is
+  for sidecars only, so the driver does not use it. Each new conversation asks again before its first agentama
+  tool call.
 
 ## Next steps
 
 1. ~~Verify `codex-desktop` against real Codex Desktop~~ — done 2026-12-05 (see facts above). Still untested live:
    a real user interrupt and the stall notification end to end (both covered by unit tests on real records).
 2. ~~Antigravity driver~~ — done 2026-12-05 (`driver: antigravity`, see facts above). Still untested: a turn the user
-   starts by hand, a turn waiting for a permission approval (status unknown), Antigravity restarting mid-turn, and
-   whether the desktop app reads `agy mcp add` config (so Antigravity agents can `post` instead of relying on the
-   fallback relay).
-3. Try Claude Code desktop as lead (`driver: pull`): `wait` tool vs. `ahub wait --agent lead --forever` as a
-   background command.
-4. Rename package/CLI from agent-hub/ahub to agentama (npm name `agent-hub` is taken).
-5. Later: tasks with dependencies on top of threads; macOS menu bar app (SwiftUI `MenuBarExtra`) reading the API.
+   starts by hand and Antigravity restarting mid-turn. MCP verified live 2026-12-05: after one approval in the
+   conversation, the agent called `whoami`, then `post` (no second prompt), and its reply landed in the thread.
+3. ~~Task model + menu bar app~~ — done 2026-12-06, run live the same day with real Codex Desktop and Antigravity
+   (Claude Code side via `ahub send/wait --agent claude`): task → answer back, `together`, and a hand-off
+   codex → review → codex → claude all worked. The app's buttons were checked by screenshots, not by clicking.
+   Open from that run: Codex approval waits are not detected (no rollout record for them), so no notification;
+   after a hub restart `recovering` lets the next turn end (even one the user started) answer the old task.
+4. Claude Code desktop as a receiver: it can only pull (`wait`, or `ahub wait --agent X --forever` in the background).
+   Find a way to deliver into an open Claude Code desktop conversation.
+5. Rename package/CLI from agent-hub/ahub to agentama (npm name `agent-hub` is taken); config file `agent-hub.yaml`.
+6. Distribution: signed/notarized app that bundles or installs the hub.
 
 Known gap: a headless reviewer in a live test could not run `git show` despite `--allowedTools Bash(git:*)`;
 not investigated.

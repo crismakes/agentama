@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { codexThreadInfo } from "../discover.js";
 import type { DriverFactory, TurnResult } from "./types.js";
 
 /**
@@ -17,7 +18,12 @@ import type { DriverFactory, TurnResult } from "./types.js";
  *
  * Verified against Codex Desktop (ChatGPT.app, codex-cli 0.173.0-alpha.4.1); see test/fixtures/codex-rollout-desktop.jsonl.
  * Both the queue command and the rollout format are Codex internals and may change between versions.
+ * - new conversation: `codex exec --json -C <folder>` opens a thread and runs one short turn in which the agent
+ *   reads its agentama instructions (threads made this way show up in Codex Desktop, verified 2026-12-07). Desktop is
+ *   then asked to load it (`open -g codex://threads/<id>`), and the task is queued into it as usual. Model and
+ *   reasoning effort follow the current thread.
  * Options: session (thread id, required), codex_home, queue_command (argv; {session} and {prompt} tokens),
+ * exec_command (argv prefix for `codex exec`), open_command (argv; {session} token; [] to skip),
  * poll_ms, pickup_timeout_ms (default 20000), abort_grace_ms (default 3000).
  */
 
@@ -150,6 +156,40 @@ export function findRollout(dir: string, threadId: string, depth = 0): string | 
   return undefined;
 }
 
+/** Run a command; resolve with its stdout. */
+function run(argv: string[], timeoutMs: number): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(argv[0], argv.slice(1), { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => p.kill(), timeoutMs);
+    p.stdout!.on("data", (d) => (stdout += d));
+    p.stderr!.on("data", (d) => (stderr += d));
+    p.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    p.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve({ stdout, stderr });
+      else reject(new Error(`${argv[0]} exited ${code}: ${(stderr || stdout).trim().slice(-300)}`));
+    });
+  });
+}
+
+/** The thread id from `codex exec --json` output (`{"type":"thread.started","thread_id":…}`). */
+export function threadStarted(stdout: string): string | undefined {
+  for (const line of stdout.split("\n")) {
+    try {
+      const o = JSON.parse(line);
+      if (o?.type === "thread.started" && typeof o.thread_id === "string") return o.thread_id;
+    } catch {
+      /* not JSON */
+    }
+  }
+  return undefined;
+}
+
 export const codexDesktop: DriverFactory = (ctx) => {
   const cfg = ctx.config;
   const codexHome = String(cfg.codex_home ?? process.env.CODEX_HOME ?? join(homedir(), ".codex"));
@@ -159,6 +199,8 @@ export const codexDesktop: DriverFactory = (ctx) => {
   let partial = "";
   let lastScan = 0;
   let timer: NodeJS.Timeout | null = null;
+  /** The thread the rollout state above belongs to: the agent may move to another one. */
+  let watching: string | undefined;
 
   const thread = () => {
     const s = ctx.getSession();
@@ -174,7 +216,7 @@ export const codexDesktop: DriverFactory = (ctx) => {
         const link = `codex://threads/${thread()}`;
         ctx.log(`queued message not picked up after ${Math.round(ms / 1000)}s; open ${link}`);
         ctx.notify(
-          `agent-hub: ${ctx.agentId} has not started`,
+          `agentama: ${ctx.agentId} has not started`,
           `The message is queued, but Codex Desktop only runs it once the thread is open there. Open ${link}`,
         );
       },
@@ -187,6 +229,11 @@ export const codexDesktop: DriverFactory = (ctx) => {
 
   /** Locate the rollout file; start reading at its end (only events from now on). */
   const locate = (force = false) => {
+    if (watching !== ctx.getSession()) {
+      watching = ctx.getSession();
+      file = undefined;
+      force = true;
+    }
     if (file) return;
     if (!force && Date.now() - lastScan < 15_000) return;
     lastScan = Date.now();
@@ -216,8 +263,9 @@ export const codexDesktop: DriverFactory = (ctx) => {
   };
 
   const poll = () => {
+    if (!ctx.getSession()) return; // no conversation chosen yet: nothing to watch
     try {
-      if (!file) locate();
+      if (!file || watching !== ctx.getSession()) locate();
       else read();
     } catch (e) {
       ctx.log(`rollout watch error: ${(e as Error).message}`);
@@ -226,8 +274,71 @@ export const codexDesktop: DriverFactory = (ctx) => {
     tracker.tick(Date.now());
   };
 
+  const send = async (text: string) => {
+    const id = thread();
+    // Find the file before queueing, so a fast turn's events are not skipped by "start at the end".
+    try {
+      locate(true);
+      read();
+    } catch (e) {
+      ctx.log(`rollout watch error: ${(e as Error).message}`);
+      file = undefined;
+    }
+    const tpl = Array.isArray(cfg.queue_command)
+      ? (cfg.queue_command as unknown[]).map(String)
+      : ["codex", "queue", "--thread", "{session}", "--resume", "--message", "{prompt}"];
+    const argv = tpl.map((t) => t.replace("{session}", id).replace("{prompt}", text));
+    tracker.delivered(Date.now());
+    let stderr: string;
+    try {
+      stderr = await new Promise<string>((resolve, reject) => {
+        const p = spawn(argv[0], argv.slice(1), { stdio: ["ignore", "ignore", "pipe"] });
+        let err = "";
+        p.stderr!.on("data", (d) => (err += d));
+        p.on("error", reject);
+        p.on("close", (code) => (code === 0 ? resolve(err) : reject(new Error(`codex queue exited ${code}: ${err.trim().slice(-300)}`))));
+      });
+    } catch (e) {
+      tracker.undelivered();
+      throw e;
+    }
+    // Expected with Codex Desktop: it is not a daemon `--resume` can reach; it drains the queue itself.
+    const warn = stderr.split("\n").find((l) => /could not resume/i.test(l));
+    if (warn) ctx.log(warn.trim());
+  };
+
   return {
     capabilities: { pushes: true, detectsCompletion: true },
+    send,
+    async folderOf(session) {
+      return codexThreadInfo(codexHome, session).cwd;
+    },
+    async openConversation({ text, intro, folder, title }) {
+      const cur = ctx.getSession();
+      const like = cur ? codexThreadInfo(codexHome, cur) : {};
+      const prompt =
+        `${title}\n\n${intro}\n\n` +
+        "agentama opened this conversation for one task, which comes in the next message. For now, reply with just: ready";
+      const exec = Array.isArray(cfg.exec_command) ? (cfg.exec_command as unknown[]).map(String) : ["codex", "exec"];
+      const argv = [
+        ...exec,
+        "--json",
+        "--skip-git-repo-check",
+        ...(folder ? ["-C", folder] : []),
+        ...(like.model ? ["-m", like.model] : []),
+        ...(like.effort ? ["-c", `model_reasoning_effort="${like.effort}"`] : []),
+        prompt,
+      ];
+      const { stdout } = await run(argv, Number(cfg.exec_timeout_ms ?? 300_000));
+      const id = threadStarted(stdout);
+      if (!id) throw new Error("codex exec did not report a new thread");
+      ctx.log(`opened thread ${id}${folder ? ` in ${folder}` : ""}`);
+      ctx.setSession(id);
+      // Codex Desktop runs queued messages only in threads it has loaded.
+      const open = Array.isArray(cfg.open_command) ? (cfg.open_command as unknown[]).map(String) : ["open", "-g", "codex://threads/{session}"];
+      if (open.length) await run(open.map((t) => t.replace("{session}", id)), 10_000).catch((e) => ctx.log(`could not open the thread in Codex: ${e.message}`));
+      await send(text);
+    },
     start() {
       lastScan = 0;
       timer = setInterval(poll, pollMs);
@@ -236,38 +347,6 @@ export const codexDesktop: DriverFactory = (ctx) => {
     },
     stop() {
       if (timer) clearInterval(timer);
-    },
-    async send(text) {
-      const id = thread();
-      // Find the file before queueing, so a fast turn's events are not skipped by "start at the end".
-      try {
-        locate(true);
-        read();
-      } catch (e) {
-        ctx.log(`rollout watch error: ${(e as Error).message}`);
-        file = undefined;
-      }
-      const tpl = Array.isArray(cfg.queue_command)
-        ? (cfg.queue_command as unknown[]).map(String)
-        : ["codex", "queue", "--thread", "{session}", "--resume", "--message", "{prompt}"];
-      const argv = tpl.map((t) => t.replace("{session}", id).replace("{prompt}", text));
-      tracker.delivered(Date.now());
-      let stderr: string;
-      try {
-        stderr = await new Promise<string>((resolve, reject) => {
-          const p = spawn(argv[0], argv.slice(1), { stdio: ["ignore", "ignore", "pipe"] });
-          let err = "";
-          p.stderr!.on("data", (d) => (err += d));
-          p.on("error", reject);
-          p.on("close", (code) => (code === 0 ? resolve(err) : reject(new Error(`codex queue exited ${code}: ${err.trim().slice(-300)}`))));
-        });
-      } catch (e) {
-        tracker.undelivered();
-        throw e;
-      }
-      // Expected with Codex Desktop: it is not a daemon `--resume` can reach; it drains the queue itself.
-      const warn = stderr.split("\n").find((l) => /could not resume/i.test(l));
-      if (warn) ctx.log(warn.trim());
     },
   };
 };

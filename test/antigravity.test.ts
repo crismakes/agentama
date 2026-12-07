@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import {
   agentapiError,
   createAntigravityDriver,
   discoverServer,
+  pendingApproval,
   StatusTracker,
   turnResult,
   type AntigravityApi,
@@ -79,6 +80,10 @@ describe("agentapi output", () => {
     // agentapi sometimes echoes raw newlines inside JSON strings
     expect(agentapiError(0, '{"response":{"sendMessage":{"content":"line1\nline2"}}}', "")).toBeUndefined();
     expect(agentapiError(2, "", "boom")).toBe("boom");
+    // new-conversation (real output, 2.38.0)
+    const created = '{\n  "response": {\n    "newConversation": {\n      "prompt": "hi",\n      "conversationId": "56255430-ae98-4045-a598-e7a192cf38d5"\n    }\n  }\n}';
+    expect(agentapiError(0, created, "", "newConversation")).toBeUndefined();
+    expect(agentapiError(0, created, "")).toBeDefined(); // not a sendMessage success
   });
 });
 
@@ -90,6 +95,22 @@ describe("discoverServer", () => {
     writeFileSync(join(dir, "daemon", "hub_222.json"), JSON.stringify({ pid: process.pid, httpsPort: 221, httpPort: 222, lsVersion: "2.38.0", csrfToken: "live" }));
     expect(discoverServer(dir)).toEqual({ address: "127.0.0.1:222", token: "live" });
     expect(discoverServer(join(dir, "nope"))).toBeUndefined();
+  });
+
+  it("prefers the desktop app's server over the agy CLI's own (`agy --hub`), even when that one is newer", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agy-"));
+    mkdirSync(join(dir, "daemon"));
+    writeFileSync(join(dir, "daemon", "hub_301.json"), JSON.stringify({ pid: process.pid, httpPort: 301, csrfToken: "desktop" }));
+    writeFileSync(join(dir, "daemon", "hub_302.json"), JSON.stringify({ pid: process.ppid, httpPort: 302, csrfToken: "cli" }));
+    // Real command lines (Antigravity 2.38.0); the CLI's file is written last.
+    const cmds: Record<number, string> = {
+      [process.pid]: "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --override_ide_name antigravity --subclient_type hub",
+      [process.ppid]: "/Users/me/.gemini/bin/agy --hub --hub-port=302 --app_data_dir=antigravity",
+    };
+    const later = new Date(Date.now() + 5000);
+    utimesSync(join(dir, "daemon", "hub_302.json"), later, later);
+    expect(discoverServer(dir, (pid) => cmds[pid] ?? "")).toEqual({ address: "127.0.0.1:301", token: "desktop" });
+    expect(discoverServer(dir, () => "")).toEqual({ address: "127.0.0.1:302", token: "cli" });
   });
 });
 
@@ -118,5 +139,78 @@ describe("antigravity driver", () => {
     await d.poll();
     expect(sent).toEqual(["conv-1: [agent-hub] hello"]);
     expect(events).toEqual(["started", 'completed {"output":"SENT-OK"}']);
+  });
+});
+
+describe("antigravity driver, new conversation", () => {
+  it("opens one with the instructions, the folder and the task, and follows that conversation's turn", async () => {
+    let session = "conv-1";
+    const opened: string[] = [];
+    const events: string[] = [];
+    const snaps: Record<string, Snapshot[]> = { "conv-1": [snap("IDLE", 9)], "conv-2": [snap("IDLE", 3)] };
+    const api: AntigravityApi = {
+      snapshot: async (id) => (snaps[id].length > 1 ? snaps[id].shift() : snaps[id][0]),
+      steps: async (id, offset) => (id === "conv-2" && offset === 0 ? STEPS.simple_turn : []),
+      send: async () => {},
+      newConversation: async (text, title) => {
+        opened.push(`${title} | ${text}`);
+        return "conv-2";
+      },
+      folderOf: async (id) => (id === "conv-1" ? "/work/app" : undefined),
+    };
+    const ctx = {
+      agentId: "review",
+      config: { driver: "antigravity", session: "conv-1" },
+      getSession: () => session,
+      setSession: (s: string) => (session = s),
+      turnStarted: () => events.push("started"),
+      turnCompleted: (r?: TurnResult) => events.push(`completed ${JSON.stringify(r)}`),
+      log: () => {},
+    } as unknown as DriverContext;
+    const d = createAntigravityDriver(ctx, api);
+    await d.poll();
+    expect(await d.folderOf("conv-1")).toBe("/work/app");
+    // The turn ran to its end before the first look: still seen as one turn.
+    await d.openConversation({ text: "[agentama] Task #4", intro: "## agentama", folder: "/work/app", title: "agentama #4 x" });
+    await d.poll();
+    expect(session).toBe("conv-2");
+    expect(opened[0]).toMatch(/^agentama #4 x \| ## agentama\n\nWork in \/work\/app\. .*\n\n\[agentama\] Task #4$/s);
+    expect(events).toEqual(["started", 'completed {"output":"SENT-OK"}']);
+  });
+});
+
+// A real step (Antigravity 2.38.0) of a turn that called an MCP tool not yet allowed: the turn stays RUNNING.
+const WAITING: Step = {
+  type: "CORTEX_STEP_TYPE_GENERIC",
+  status: "CORTEX_STEP_STATUS_WAITING",
+  requestedInteraction: { permission: { resource: { action: "mcp", target: "agent-hub/whoami" }, triggerSource: { type: "TYPE_DEFAULT_FALLBACK" } } } as any,
+};
+
+describe("approval waits", () => {
+  it("finds the step waiting for the user's approval", () => {
+    expect(pendingApproval(STEPS.simple_turn)).toBeUndefined();
+    expect(pendingApproval([{ type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", status: "CORTEX_STEP_STATUS_DONE" }, WAITING])).toEqual({ index: 1, what: "mcp agent-hub/whoami" });
+  });
+
+  it("notifies the human once while the turn waits", async () => {
+    const snaps = [snap("IDLE", 5), snap("RUNNING", 7), snap("RUNNING", 8), snap("RUNNING", 8), snap("RUNNING", 8)];
+    const notes: string[] = [];
+    const api: AntigravityApi = {
+      snapshot: async () => snaps.shift() ?? snap("RUNNING", 8),
+      steps: async (_id, offset) => (offset === 5 ? [{ status: "CORTEX_STEP_STATUS_DONE" }, { status: "CORTEX_STEP_STATUS_DONE" }, WAITING] : []),
+      send: async () => {},
+    };
+    const ctx = {
+      agentId: "review",
+      config: { driver: "antigravity", session: "conv-1" },
+      getSession: () => "conv-1",
+      turnStarted: () => {},
+      turnCompleted: () => {},
+      notify: (title: string, body: string) => notes.push(`${title} | ${body}`),
+      log: () => {},
+    } as unknown as DriverContext;
+    const d = createAntigravityDriver(ctx, api);
+    for (let i = 0; i < 5; i++) await d.poll();
+    expect(notes).toEqual(["agentama: review needs your approval | Antigravity is waiting for you to allow mcp agent-hub/whoami. Approve it in the conversation to let the turn go on."]);
   });
 });

@@ -2,91 +2,77 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export type Mode = "normal" | "notify" | "parallel";
-export type Kind = "message" | "submission" | "system" | "auto";
+/**
+ * queued: not delivered yet · working: delivered to the assignee · done: answered ·
+ * failed: could not be delivered, or the assignee's turn failed · canceled: by the human
+ */
+export type TaskStatus = "queued" | "working" | "done" | "failed" | "canceled";
 
-export interface Message {
+export const FINISHED: readonly TaskStatus[] = ["done", "failed", "canceled"];
+
+export interface Task {
   id: number;
-  thread_id: string;
-  author: string;
+  /** The task the sender was working on when it sent this one (a subtask). */
+  parent: number | null;
+  /** Tasks sent together: their replies go back in one message, once all are finished. */
+  batch: string | null;
+  from_agent: string;
+  /** The sender's conversation when it sent the task. */
+  from_session: string | null;
+  to_agent: string;
+  /** The assignee's conversation: where the task goes, or went. Null until delivered when it opens a new one. */
+  to_session: string | null;
+  /** The folder the sender asked for, when the task opens a new conversation. */
+  folder: string | null;
   text: string;
-  mentions: string[];
-  mode: Mode;
-  urgent: boolean;
-  kind: Kind;
-  round_id: string | null;
+  status: TaskStatus;
+  result: string | null;
+  /** The result is the assignee's final output, relayed because it did not call reply. */
+  result_auto: boolean;
+  /** The result has been delivered to the sender. */
+  result_seen: boolean;
   created_at: number;
-}
-
-export interface Thread {
-  id: string;
-  title: string;
-  created_by: string;
-  created_at: number;
-  agent_turns: number;
-  limit_hit: boolean;
-}
-
-export interface Round {
-  id: string;
-  thread_id: string;
-  created_by: string;
-  targets: string[];
-  status: "open" | "closed";
-  deadline: number | null;
-  created_at: number;
-  closed_at: number | null;
+  delivered_at: number | null;
+  finished_at: number | null;
 }
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS threads(
-  id TEXT PRIMARY KEY, title TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
-  agent_turns INTEGER NOT NULL DEFAULT 0, limit_hit INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS participants(
-  thread_id TEXT NOT NULL, agent_id TEXT NOT NULL, PRIMARY KEY(thread_id, agent_id));
-CREATE TABLE IF NOT EXISTS messages(
-  id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL,
-  mentions TEXT NOT NULL, mode TEXT NOT NULL, urgent INTEGER NOT NULL, kind TEXT NOT NULL,
-  round_id TEXT, created_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, id);
-CREATE TABLE IF NOT EXISTS cursors(
-  agent_id TEXT NOT NULL, thread_id TEXT NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY(agent_id, thread_id));
-CREATE TABLE IF NOT EXISTS rounds(
-  id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, created_by TEXT NOT NULL, targets TEXT NOT NULL,
-  status TEXT NOT NULL, deadline INTEGER, created_at INTEGER NOT NULL, closed_at INTEGER);
-CREATE TABLE IF NOT EXISTS agent_state(
-  agent_id TEXT PRIMARY KEY, pending_wake INTEGER NOT NULL DEFAULT 0, session TEXT);
+CREATE TABLE IF NOT EXISTS tasks(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, parent INTEGER, batch TEXT,
+  from_agent TEXT NOT NULL, from_session TEXT, to_agent TEXT NOT NULL, to_session TEXT,
+  text TEXT NOT NULL, status TEXT NOT NULL, result TEXT, result_auto INTEGER NOT NULL DEFAULT 0,
+  result_seen INTEGER NOT NULL DEFAULT 0, folder TEXT,
+  created_at INTEGER NOT NULL, delivered_at INTEGER, finished_at INTEGER);
+CREATE INDEX IF NOT EXISTS tasks_to ON tasks(to_agent, status);
+CREATE INDEX IF NOT EXISTS tasks_from ON tasks(from_agent, result_seen);
+CREATE TABLE IF NOT EXISTS agent_state(agent_id TEXT PRIMARY KEY, session TEXT, mcp_seen_at INTEGER);
 `;
 
-function toMessage(r: any): Message {
+function toTask(r: any): Task {
+  const n = (v: any) => (v == null ? null : Number(v));
   return {
     id: Number(r.id),
-    thread_id: r.thread_id,
-    author: r.author,
+    parent: n(r.parent),
+    batch: r.batch ?? null,
+    from_agent: r.from_agent,
+    from_session: r.from_session ?? null,
+    to_agent: r.to_agent,
+    to_session: r.to_session ?? null,
+    folder: r.folder ?? null,
     text: r.text,
-    mentions: JSON.parse(r.mentions),
-    mode: r.mode,
-    urgent: !!r.urgent,
-    kind: r.kind,
-    round_id: r.round_id ?? null,
+    status: r.status,
+    result: r.result ?? null,
+    result_auto: !!r.result_auto,
+    result_seen: !!r.result_seen,
     created_at: Number(r.created_at),
+    delivered_at: n(r.delivered_at),
+    finished_at: n(r.finished_at),
   };
 }
 
-function toThread(r: any): Thread {
-  return { ...r, created_at: Number(r.created_at), agent_turns: Number(r.agent_turns), limit_hit: !!r.limit_hit };
-}
-
-function toRound(r: any): Round {
-  return {
-    ...r,
-    targets: JSON.parse(r.targets),
-    deadline: r.deadline == null ? null : Number(r.deadline),
-    created_at: Number(r.created_at),
-    closed_at: r.closed_at == null ? null : Number(r.closed_at),
-  };
-}
+export type NewTask = Pick<Task, "parent" | "batch" | "from_agent" | "from_session" | "to_agent" | "to_session" | "text" | "created_at"> &
+  Partial<Pick<Task, "folder">>;
 
 /** Thin, synchronous persistence layer. All coordination logic lives in Hub. */
 export class Store {
@@ -97,6 +83,10 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL;");
     this.db.exec(SCHEMA);
+    // Databases from before these columns existed.
+    const has = (table: string, col: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).some((c) => c.name === col);
+    if (!has("agent_state", "mcp_seen_at")) this.db.exec("ALTER TABLE agent_state ADD COLUMN mcp_seen_at INTEGER");
+    if (!has("tasks", "folder")) this.db.exec("ALTER TABLE tasks ADD COLUMN folder TEXT");
   }
 
   close() {
@@ -110,112 +100,81 @@ export class Store {
     return n;
   }
 
-  // threads
-  createThread(title: string, createdBy: string, now: number): Thread {
-    const id = `t${this.nextSeq("thread_seq")}`;
-    this.db.prepare("INSERT INTO threads(id, title, created_by, created_at) VALUES(?, ?, ?, ?)").run(id, title, createdBy, now);
-    return this.getThread(id)!;
-  }
-  getThread(id: string): Thread | undefined {
-    const r = this.db.prepare("SELECT * FROM threads WHERE id = ?").get(id);
-    return r ? toThread(r) : undefined;
-  }
-  listThreads(): Thread[] {
-    return this.db.prepare("SELECT * FROM threads ORDER BY created_at DESC").all().map(toThread);
-  }
-  setThreadTurns(id: string, turns: number, limitHit: boolean) {
-    this.db.prepare("UPDATE threads SET agent_turns = ?, limit_hit = ? WHERE id = ?").run(turns, limitHit ? 1 : 0, id);
+  newBatchId(): string {
+    return `b${this.nextSeq("batch_seq")}`;
   }
 
-  // participants
-  addParticipant(threadId: string, agentId: string) {
-    this.db.prepare("INSERT OR IGNORE INTO participants(thread_id, agent_id) VALUES(?, ?)").run(threadId, agentId);
-  }
-  participants(threadId: string): string[] {
-    return this.db.prepare("SELECT agent_id FROM participants WHERE thread_id = ?").all(threadId).map((r: any) => r.agent_id);
-  }
-  threadsOf(agentId: string): string[] {
-    return this.db.prepare("SELECT thread_id FROM participants WHERE agent_id = ?").all(agentId).map((r: any) => r.thread_id);
-  }
-
-  // messages
-  insertMessage(m: Omit<Message, "id">): Message {
+  // tasks
+  createTask(t: NewTask): Task {
     const res = this.db
       .prepare(
-        "INSERT INTO messages(thread_id, author, text, mentions, mode, urgent, kind, round_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tasks(parent, batch, from_agent, from_session, to_agent, to_session, folder, text, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
       )
-      .run(m.thread_id, m.author, m.text, JSON.stringify(m.mentions), m.mode, m.urgent ? 1 : 0, m.kind, m.round_id, m.created_at);
-    return { ...m, id: Number(res.lastInsertRowid) };
+      .run(t.parent, t.batch, t.from_agent, t.from_session, t.to_agent, t.to_session, t.folder ?? null, t.text, t.created_at);
+    return this.task(Number(res.lastInsertRowid))!;
   }
-  messages(threadId: string, afterId = 0, limit = 1000): Message[] {
+  task(id: number): Task | undefined {
+    const r = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+    return r ? toTask(r) : undefined;
+  }
+  /** Tasks assigned to an agent in one of the given states, oldest first. */
+  tasksTo(agent: string, ...status: TaskStatus[]): Task[] {
     return this.db
-      .prepare("SELECT * FROM messages WHERE thread_id = ? AND id > ? ORDER BY id LIMIT ?")
-      .all(threadId, afterId, limit)
-      .map(toMessage);
+      .prepare(`SELECT * FROM tasks WHERE to_agent = ? AND status IN (${status.map(() => "?").join(",")}) ORDER BY id`)
+      .all(agent, ...status)
+      .map(toTask);
   }
-  lastMessages(threadId: string, limit: number): Message[] {
+  /** Finished tasks an agent sent whose results it has not received yet, oldest first. */
+  unseenResults(agent: string): Task[] {
     return this.db
-      .prepare("SELECT * FROM (SELECT * FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id")
-      .all(threadId, limit)
-      .map(toMessage);
+      .prepare(`SELECT * FROM tasks WHERE from_agent = ? AND result_seen = 0 AND status IN ('done','failed','canceled') ORDER BY id`)
+      .all(agent)
+      .map(toTask);
   }
-  messageCount(threadId: string): number {
-    return Number((this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread_id = ?").get(threadId) as any).n);
+  batch(batch: string): Task[] {
+    return this.db.prepare("SELECT * FROM tasks WHERE batch = ? ORDER BY id").all(batch).map(toTask);
   }
-  roundSubmissions(roundId: string): Message[] {
-    return this.db.prepare("SELECT * FROM messages WHERE round_id = ? AND kind = 'submission' ORDER BY id").all(roundId).map(toMessage);
+  children(id: number): Task[] {
+    return this.db.prepare("SELECT * FROM tasks WHERE parent = ? ORDER BY id").all(id).map(toTask);
   }
-
-  // cursors
-  cursor(agentId: string, threadId: string): number {
-    const r = this.db.prepare("SELECT last_seen FROM cursors WHERE agent_id = ? AND thread_id = ?").get(agentId, threadId) as any;
-    return r ? Number(r.last_seen) : 0;
-  }
-  setCursor(agentId: string, threadId: string, lastSeen: number) {
-    this.db
+  /** Open tasks, then the most recent finished ones. */
+  listTasks(recent = 100): Task[] {
+    return this.db
       .prepare(
-        "INSERT INTO cursors(agent_id, thread_id, last_seen) VALUES(?, ?, ?) ON CONFLICT(agent_id, thread_id) DO UPDATE SET last_seen = MAX(last_seen, excluded.last_seen)",
+        "SELECT * FROM tasks WHERE status IN ('queued','working') UNION SELECT * FROM (SELECT * FROM tasks WHERE status IN ('done','failed','canceled') ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
       )
-      .run(agentId, threadId, lastSeen);
+      .all(recent)
+      .map(toTask);
   }
-
-  // rounds
-  createRound(threadId: string, createdBy: string, targets: string[], deadline: number | null, now: number): Round {
-    const id = `r${this.nextSeq("round_seq")}`;
-    this.db
-      .prepare("INSERT INTO rounds(id, thread_id, created_by, targets, status, deadline, created_at) VALUES(?, ?, ?, ?, 'open', ?, ?)")
-      .run(id, threadId, createdBy, JSON.stringify(targets), deadline, now);
-    return this.getRound(id)!;
+  /** The conversation a task was delivered into (it opened a new one). */
+  setTaskSession(id: number, session: string) {
+    this.db.prepare("UPDATE tasks SET to_session = ? WHERE id = ?").run(session, id);
   }
-  getRound(id: string): Round | undefined {
-    const r = this.db.prepare("SELECT * FROM rounds WHERE id = ?").get(id);
-    return r ? toRound(r) : undefined;
+  /** The agent a conversation belongs to, from the tasks that went to or came from it. */
+  agentOfSession(session: string): string | undefined {
+    const r = this.db
+      .prepare("SELECT to_agent AS a FROM tasks WHERE to_session = ? UNION ALL SELECT from_agent AS a FROM tasks WHERE from_session = ? LIMIT 1")
+      .get(session, session) as any;
+    return r?.a ?? undefined;
   }
-  openRounds(threadId?: string): Round[] {
-    const rows = threadId
-      ? this.db.prepare("SELECT * FROM rounds WHERE status = 'open' AND thread_id = ?").all(threadId)
-      : this.db.prepare("SELECT * FROM rounds WHERE status = 'open'").all();
-    return rows.map(toRound);
+  /** Open tasks sent from a conversation: their answers go back into it. */
+  openFrom(agent: string, session: string): Task[] {
+    return this.db
+      .prepare("SELECT * FROM tasks WHERE from_agent = ? AND from_session = ? AND status IN ('queued','working') ORDER BY id")
+      .all(agent, session)
+      .map(toTask);
   }
-  listRounds(): Round[] {
-    return this.db.prepare("SELECT * FROM rounds ORDER BY created_at DESC").all().map(toRound);
+  markDelivered(id: number, now: number) {
+    this.db.prepare("UPDATE tasks SET status = 'working', delivered_at = ? WHERE id = ? AND status = 'queued'").run(now, id);
   }
-  closeRound(id: string, now: number) {
-    this.db.prepare("UPDATE rounds SET status = 'closed', closed_at = ? WHERE id = ?").run(now, id);
+  finishTask(id: number, status: TaskStatus, result: string, auto: boolean, now: number) {
+    this.db.prepare("UPDATE tasks SET status = ?, result = ?, result_auto = ?, finished_at = ? WHERE id = ?").run(status, result, auto ? 1 : 0, now, id);
+  }
+  markResultSeen(id: number) {
+    this.db.prepare("UPDATE tasks SET result_seen = 1 WHERE id = ?").run(id);
   }
 
   // agent state (persisted parts only; volatile state lives in Hub)
-  pendingWake(agentId: string): boolean {
-    const r = this.db.prepare("SELECT pending_wake FROM agent_state WHERE agent_id = ?").get(agentId) as any;
-    return !!r?.pending_wake;
-  }
-  setPendingWake(agentId: string, pending: boolean) {
-    this.db
-      .prepare(
-        "INSERT INTO agent_state(agent_id, pending_wake) VALUES(?, ?) ON CONFLICT(agent_id) DO UPDATE SET pending_wake = excluded.pending_wake",
-      )
-      .run(agentId, pending ? 1 : 0);
-  }
   session(agentId: string): string | undefined {
     const r = this.db.prepare("SELECT session FROM agent_state WHERE agent_id = ?").get(agentId) as any;
     return r?.session ?? undefined;
@@ -224,6 +183,20 @@ export class Store {
     this.db
       .prepare("INSERT INTO agent_state(agent_id, session) VALUES(?, ?) ON CONFLICT(agent_id) DO UPDATE SET session = excluded.session")
       .run(agentId, session);
+  }
+  /** When the agent last called the MCP endpoint: survives restarts, so "connected" does too. */
+  mcpSeenAt(agentId: string): number | null {
+    const r = this.db.prepare("SELECT mcp_seen_at FROM agent_state WHERE agent_id = ?").get(agentId) as any;
+    return r?.mcp_seen_at == null ? null : Number(r.mcp_seen_at);
+  }
+  setMcpSeenAt(agentId: string, at: number) {
+    this.db
+      .prepare("INSERT INTO agent_state(agent_id, mcp_seen_at) VALUES(?, ?) ON CONFLICT(agent_id) DO UPDATE SET mcp_seen_at = excluded.mcp_seen_at")
+      .run(agentId, at);
+  }
+  /** Forget an agent's runtime state (remembered session, last MCP call). */
+  clearAgentState(agentId: string) {
+    this.db.prepare("DELETE FROM agent_state WHERE agent_id = ?").run(agentId);
   }
 
   transaction<T>(fn: () => T): T {
