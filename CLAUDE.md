@@ -65,10 +65,13 @@ bar app shows the board and notifies the human.
 - `src/discover.ts` — local, read-only probes for the setup window: installed apps, Codex threads (`state_*.sqlite`,
   fallback `session_index.jsonl`), Antigravity conversations (its local API)
 - `src/cli/index.ts` — `agentama` CLI (alias `tama`); `templates/agent.md` — the instruction block every agent gets
-- `app/` — SwiftUI menu bar app (`MenuBarExtra`, macOS 13+): board (queued / working / needs you / finished), task
-  detail with reply and cancel, connect window (add agent from detected apps and conversations, connect
-  steps), native notifications from SSE. Starts `agentama serve --no-notify` if nothing answers; `app/build.sh` makes
-  `build/agentama.app` (ad-hoc signed). Dev flags: `--open board|connect`, `--task <id>`, `--add`.
+- `app/` — SwiftUI menu bar app (`MenuBarExtra`, macOS 13+), following the Mac's own patterns (decided 2026-12-08):
+  a narrow translucent panel (agent dots, needs you / in progress / recently finished, menu-style rows), a board
+  window as a three-pane split view (filters and agents · task list · task detail with reply and cancel), a
+  settings window (Apps: one-click connect as a grouped form with the apps' own icons, agents added by hand
+  behind a sheet; General: service status, config, log). Native notifications from SSE. Starts
+  `agentama serve --no-notify` if nothing answers; `app/build.sh` makes `build/agentama.app` (ad-hoc signed).
+  Dev flags: `--open board|settings|panel` (panel = the menu bar panel in a window), `--task <id>`.
   zh when the system prefers Chinese, en otherwise.
 - `test/` — unit tests with fake drivers; e2e over HTTP/MCP with simulated Codex rollout and CLI agents
 

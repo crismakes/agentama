@@ -22,7 +22,6 @@ struct AgentamaApp: App {
         MenuBarExtra {
             PanelView()
                 .environmentObject(model)
-                .frame(width: 460, height: 560)
         } label: {
             MenuBarLabel()
                 .environmentObject(model)
@@ -33,19 +32,26 @@ struct AgentamaApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window(t("agentama 看板", "agentama board"), id: "board") {
-            PanelView()
+        Window(t("agentama", "agentama"), id: "board") {
+            BoardWindow()
                 .environmentObject(model)
-                .frame(minWidth: 460, minHeight: 480)
+                .frame(minWidth: 760, minHeight: 440)
         }
-        .defaultSize(width: 520, height: 680)
+        .defaultSize(width: 980, height: 620)
 
-        Window(t("接入应用", "Connect apps"), id: "connect") {
-            ConnectView()
+        Window(t("agentama 设置", "agentama Settings"), id: "settings") {
+            SettingsView()
                 .environmentObject(model)
-                .frame(minWidth: 480, minHeight: 420)
+                .frame(minWidth: 520, minHeight: 440)
         }
-        .defaultSize(width: 540, height: 520)
+        .defaultSize(width: 580, height: 560)
+        .windowResizability(.contentMinSize)
+
+        // `--open panel`: the menu bar panel in a window, to look at it while developing.
+        Window("panel", id: "panel") {
+            PanelView().environmentObject(model)
+        }
+        .windowResizability(.contentSize)
     }
 }
 
@@ -71,7 +77,7 @@ struct MenuBarLabel: View {
             let args = CommandLine.arguments
             if let i = args.firstIndex(of: "--task"), i + 1 < args.count, let id = Int(args[i + 1]) { model.selectedTask = id }
             if let i = args.firstIndex(of: "--open"), i + 1 < args.count {
-                let id = args[i + 1]
+                let id = args[i + 1] == "connect" ? "settings" : args[i + 1]
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     openWindow(id: id)
                     NSApp.activate(ignoringOtherApps: true)

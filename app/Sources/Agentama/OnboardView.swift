@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// One-click setup: the apps agentama found on this Mac, each with a Connect button that adds the agent, gives the
@@ -20,46 +21,47 @@ struct OnboardView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(t("点「接入」，agentama 会装好工具、写好用法说明，这个应用的所有对话都能用。",
-                           "Click Connect: agentama installs its tools and instructions for every conversation of that app."))
+        Form {
+            Section {
+                if loading && apps.isEmpty {
+                    HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }
+                }
+                ForEach(apps) { a in row(a) }
+            } header: {
+                Text(t("应用", "Apps"))
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(t("接入后，agentama 会装好它的工具，并把用法说明写到这个应用所有对话都会读的地方。断开只删掉 agentama 写的内容。",
+                           "Connecting installs agentama's tools and puts its instructions where every conversation of the app reads them. Disconnecting removes only what agentama wrote."))
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 4)
-
-                    if loading && apps.isEmpty {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
-                    ForEach(apps) { a in row(a) }
-
-                    if !others.isEmpty {
-                        Text(t("手动添加的", "Added by hand")).font(.subheadline).foregroundStyle(.secondary).padding(.top, 8)
-                        ForEach(others) { a in otherRow(a) }
-                    }
-
-                    if let note { Text(note).foregroundStyle(.green).fixedSize(horizontal: false, vertical: true) }
-                    if let error {
-                        Text(error).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    }
+                    if let note { Text(note).foregroundStyle(.green) }
+                    if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 }
-                .padding(20)
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            Divider()
-            HStack {
-                Button(t("手动添加…", "Add by hand…")) { adding = true }.buttonStyle(.link)
-                Spacer()
-                Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless).help(t("刷新", "Refresh"))
-                if apps.contains(where: { $0.installed && !$0.connected }) {
-                    Button(t("全部接入", "Connect all")) { Task { await connectAll() } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!working.isEmpty)
+
+            if !others.isEmpty {
+                Section(t("手动添加的", "Added by hand")) {
+                    ForEach(others) { a in otherRow(a) }
                 }
             }
-            .padding(.horizontal, 20).padding(.vertical, 12)
+
+            Section {
+                HStack {
+                    Button(t("手动添加…", "Add by Hand…")) { adding = true }
+                    Spacer()
+                    Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderless).help(t("重新检测", "Detect again"))
+                    if apps.contains(where: { $0.installed && !$0.connected }) {
+                        Button(t("全部接入", "Connect All")) { Task { await connectAll() } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!working.isEmpty)
+                    }
+                }
+            }
         }
+        .formStyle(.grouped)
         .task { await load() }
         .confirmationDialog(
             t("断开 \(Labels.app(confirmDisconnect?.app ?? ""))？", "Disconnect \(Labels.app(confirmDisconnect?.app ?? ""))?"),
@@ -75,10 +77,10 @@ struct OnboardView: View {
             VStack(spacing: 0) {
                 AddAgentView { _ in adding = false }
                 Divider()
-                HStack { Spacer(); Button(t("关闭", "Close")) { adding = false } }.padding(12)
+                HStack { Spacer(); Button(t("关闭", "Close")) { adding = false }.keyboardShortcut(.cancelAction) }.padding(12)
             }
             .environmentObject(model)
-            .frame(width: 620, height: 560)
+            .frame(width: 600, height: 540)
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             VStack(spacing: 0) {
@@ -88,36 +90,39 @@ struct OnboardView: View {
                     Text(t("这个 agent 已移除。", "This agent was removed.")).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 Divider()
-                HStack { Spacer(); Button(t("关闭", "Close")) { editing = nil } }.padding(12)
+                HStack { Spacer(); Button(t("关闭", "Close")) { editing = nil }.keyboardShortcut(.cancelAction) }.padding(12)
             }
             .environmentObject(model)
-            .frame(width: 620, height: 560)
+            .frame(width: 600, height: 540)
         }
     }
 
     @ViewBuilder
     private func row(_ a: AppSetup) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: a.connected ? "checkmark.circle.fill" : a.installed ? "circle" : "minus.circle")
-                    .foregroundStyle(a.connected ? .green : .secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Labels.app(a.app)).fontWeight(.semibold)
-                    Text(detail(a)).font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                AppIcon(app: a.app).opacity(a.installed ? 1 : 0.4)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(Labels.app(a.app))
+                    HStack(spacing: 4) {
+                        if a.connected { Circle().fill(a.live ? .green : .yellow).frame(width: 6, height: 6) }
+                        Text(detail(a))
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if working.contains(a.app) {
                     ProgressView().controlSize(.small)
                 } else if a.connected {
-                    Button(t("断开", "Disconnect")) { confirmDisconnect = a }.buttonStyle(.borderless).foregroundStyle(.secondary)
+                    Button(t("断开…", "Disconnect…")) { confirmDisconnect = a }
                 } else if a.installed {
-                    Button(t("接入", "Connect")) { Task { await connect(a.app) } }.buttonStyle(.borderedProminent)
+                    Button(t("接入", "Connect")) { Task { await connect(a.app) } }
                 }
             }
             if a.connected && !a.todo.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     ForEach(a.todo, id: \.self) { code in
-                        Text("· " + todoText(code, app: a.app)).font(.caption).foregroundStyle(.secondary)
+                        Text(todoText(code, app: a.app)).font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if a.app == "codex", let id = a.agent {
@@ -125,23 +130,22 @@ struct OnboardView: View {
                             .buttonStyle(.link).font(.caption)
                     }
                 }
-                .padding(.leading, 26)
+                .padding(.leading, 42)
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+        .padding(.vertical, 2)
     }
 
     private func otherRow(_ a: AgentInfo) -> some View {
         HStack(spacing: 10) {
-            Circle().fill(statusColor(a.status)).frame(width: 8, height: 8)
-            Text(a.id).fontWeight(.medium)
-            Text(Labels.app(a.app)).font(.caption).foregroundStyle(.secondary)
+            AppIcon(app: a.app)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(a.id)
+                Text("\(Labels.app(a.app)) · \(Labels.status(a.status))").font(.caption).foregroundStyle(.secondary)
+            }
             Spacer()
-            Button(t("设置", "Settings")) { editing = a.id }.buttonStyle(.borderless)
+            Button(t("设置…", "Settings…")) { editing = a.id }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
     }
 
     private func detail(_ a: AppSetup) -> String {
@@ -216,6 +220,25 @@ struct OnboardView: View {
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+}
+
+/// The app's own icon, found by its bundle id; a symbol when it is not installed.
+struct AppIcon: View {
+    let app: String
+
+    private static let bundles = [
+        "claude-code": ["com.anthropic.claudefordesktop"],
+        "codex": ["com.openai.codex", "com.openai.chat"],
+        "antigravity": ["com.google.antigravity"],
+    ]
+
+    var body: some View {
+        if let url = (Self.bundles[app] ?? []).lazy.compactMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }).first {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 32, height: 32)
+        } else {
+            Image(systemName: "app.dashed").font(.system(size: 24)).foregroundStyle(.secondary).frame(width: 32, height: 32)
         }
     }
 }

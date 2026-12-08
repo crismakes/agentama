@@ -1,9 +1,68 @@
 import AppKit
 import SwiftUI
 
-/// The connect window: one page with the apps agentama found, each connected with one click.
-struct ConnectView: View {
-    var body: some View { OnboardView() }
+/// The settings window: the apps (one-click connect) and general information about agentama.
+struct SettingsView: View {
+    @State private var tab = "apps"
+
+    var body: some View {
+        TabView(selection: $tab) {
+            OnboardView().tabItem { Label(t("应用", "Apps"), systemImage: "square.grid.2x2") }.tag("apps")
+            GeneralSettings().tabItem { Label(t("通用", "General"), systemImage: "gearshape") }.tag("general")
+        }
+        .padding(.top, 8)
+    }
+}
+
+struct GeneralSettings: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Form {
+            Section(t("后台服务", "Background service")) {
+                LabeledContent(t("状态", "Status")) {
+                    switch model.connection {
+                    case .connected: Label(t("运行中", "Running"), systemImage: "circle.fill").foregroundStyle(.green).labelStyle(DotLabel())
+                    case .connecting: Text(t("连接中…", "Connecting…")).foregroundStyle(.secondary)
+                    case .failed: Label(t("没有运行", "Not running"), systemImage: "circle.fill").foregroundStyle(.red).labelStyle(DotLabel())
+                    }
+                }
+                LabeledContent(t("地址", "Address")) { Text(model.state.hubUrl ?? model.client.base.absoluteString).textSelection(.enabled) }
+                if let path = model.state.configPath {
+                    LabeledContent(t("配置文件", "Config file")) {
+                        HStack {
+                            Text((path as NSString).abbreviatingWithTildeInPath).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                            Button(t("在访达中显示", "Show in Finder")) { reveal(path) }.buttonStyle(.link)
+                        }
+                    }
+                }
+                LabeledContent(t("日志", "Log")) {
+                    Button(t("在访达中显示", "Show in Finder")) { reveal(model.hubProcess.logFile.path) }.buttonStyle(.link)
+                }
+            }
+            Section {
+                HStack {
+                    Spacer()
+                    Button(t("退出 agentama", "Quit agentama")) { NSApp.terminate(nil) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func reveal(_ path: String) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+}
+
+/// A small colored dot before the text.
+struct DotLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon.font(.system(size: 7))
+            configuration.title.foregroundStyle(.primary)
+        }
+    }
 }
 
 // ───────────────────────── add

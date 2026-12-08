@@ -1,74 +1,172 @@
 import AppKit
 import SwiftUI
 
-/// What the menu bar panel (and the board window) shows: agents, then the board, a task, or a new task.
-struct PanelView: View {
+/// The board window: what to show on the left, the tasks in the middle, one task on the right.
+struct BoardWindow: View {
     @EnvironmentObject var model: AppModel
-    @Environment(\.openWindow) private var openWindow
+    @State private var filter: BoardFilter? = .active
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            switch model.connection {
-            case .failed(let msg):
+        Group {
+            if case .failed(let msg) = model.connection {
                 FailedView(message: msg)
-            case .connecting where model.state.agents.isEmpty:
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text(t("正在连接 agentama…", "Connecting to agentama…")).foregroundStyle(.secondary)
+            } else {
+                NavigationSplitView {
+                    sidebar.navigationSplitViewColumnWidth(min: 170, ideal: 190)
+                } content: {
+                    TaskList(filter: filter ?? .active).navigationSplitViewColumnWidth(min: 260, ideal: 320)
+                } detail: {
+                    if let id = model.selectedTask, let task = model.task(id) {
+                        TaskDetailView(task: task)
+                    } else {
+                        Text(t("选一个任务", "Select a task")).foregroundStyle(.secondary)
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            default:
-                AgentStrip()
-                Divider()
-                if let id = model.selectedTask, let task = model.task(id) {
-                    TaskDetailView(task: task)
-                } else if model.agents.isEmpty {
-                    EmptyTeamView()
-                } else {
-                    BoardView()
-                }
-            }
-            if let err = model.lastError {
-                Divider()
-                HStack {
-                    Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
-                    Text(err).font(.callout).lineLimit(2)
-                    Spacer()
-                    Button(t("知道了", "OK")) { model.lastError = nil }.buttonStyle(.borderless)
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear { Task { await model.refresh() } }
+        .toolbar {
+            ToolbarItem {
+                Button { model.openWindow?("settings") } label: { Label(t("设置", "Settings"), systemImage: "gearshape") }
+                    .help(t("设置", "Settings"))
+            }
+        }
+        .alert(t("出错了", "Something went wrong"), isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })) {
+            Button(t("好", "OK")) { model.lastError = nil }
+        } message: { Text(model.lastError ?? "") }
+        .onAppear {
+            Task { await model.refresh() }
+            if model.needsYou > 0 { filter = .needsYou }
+        }
+        .onChange(of: model.selectedTask) { id in
+            // A task opened from the panel or a notification: make sure the list shows it.
+            guard let id, let task = model.task(id), let f = filter, !f.contains(task, model: model) else { return }
+            filter = task.isOpen ? (task.toAgent == "human" ? .needsYou : .active) : .finished
+        }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Text("agentama").font(.headline)
-            if case .connected = model.connection {} else if case .connecting = model.connection {
-                Text(t("连接中", "connecting")).font(.caption).foregroundStyle(.secondary)
+    private var sidebar: some View {
+        List(selection: $filter) {
+            Section {
+                row(.needsYou, t("等你处理", "Needs You"), "exclamationmark.bubble", model.needsYou)
+                row(.active, t("进行中", "In Progress"), "arrow.triangle.2.circlepath", model.queued.count + model.working.count)
+                row(.finished, t("已完成", "Finished"), "checkmark.circle", 0)
+                row(.all, t("全部", "All"), "tray.full", 0)
             }
-            Spacer()
-            Button {
-                openWindow(id: "connect")
-                NSApp.activate(ignoringOtherApps: true)
-            } label: { Label(t("接入", "Connect"), systemImage: "link") }
-            Menu {
-                Button(t("在窗口中打开看板", "Open board in a window")) {
-                    openWindow(id: "board")
-                    NSApp.activate(ignoringOtherApps: true)
+            Section(t("Agent", "Agents")) {
+                ForEach(model.agents) { a in
+                    HStack(spacing: 7) {
+                        Circle().fill(a.attention != nil ? .orange : statusColor(a.status)).frame(width: 7, height: 7)
+                        Text(a.id)
+                        Spacer()
+                        Text(a.attention != nil ? t("等你", "needs you") : Labels.status(a.status)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    .tag(BoardFilter.agent(a.id))
+                    .help(Labels.app(a.app))
                 }
-                Button(t("刷新", "Refresh")) { Task { await model.refresh() } }
-                Divider()
-                Button(t("退出 agentama", "Quit agentama")) { NSApp.terminate(nil) }
-            } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
+            }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .listStyle(.sidebar)
+    }
+
+    private func row(_ f: BoardFilter, _ title: String, _ symbol: String, _ badge: Int) -> some View {
+        Label(title, systemImage: symbol).badge(badge).tag(f)
+    }
+}
+
+enum BoardFilter: Hashable {
+    case needsYou, active, finished, all
+    case agent(String)
+
+    var title: String {
+        switch self {
+        case .needsYou: return t("等你处理", "Needs You")
+        case .active: return t("进行中", "In Progress")
+        case .finished: return t("已完成", "Finished")
+        case .all: return t("全部任务", "All Tasks")
+        case .agent(let id): return id
+        }
+    }
+
+    @MainActor
+    func contains(_ task: TaskInfo, model: AppModel) -> Bool {
+        switch self {
+        case .needsYou: return task.toAgent == "human" && task.status == "working"
+        case .active: return task.isOpen && task.toAgent != "human"
+        case .finished: return !task.isOpen
+        case .all: return true
+        case .agent(let id): return task.fromAgent == id || task.toAgent == id
+        }
+    }
+}
+
+struct TaskList: View {
+    @EnvironmentObject var model: AppModel
+    let filter: BoardFilter
+
+    var body: some View {
+        let tasks = model.state.tasks
+            .filter { filter.contains($0, model: model) }
+            .sorted { a, b in a.isOpen != b.isOpen ? a.isOpen : (a.finishedAt ?? a.createdAt) > (b.finishedAt ?? b.createdAt) }
+        List(selection: $model.selectedTask) {
+            if filter == .needsYou && !model.waitingApps.isEmpty {
+                Section(t("应用在等你确认", "Apps waiting for you")) {
+                    ForEach(model.waitingApps) { a in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(a.attention ?? "").lineLimit(2)
+                                Text("\(a.id) · \(Labels.app(a.app))").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(t("去处理", "Open")) { model.openConversation(agent: a.id, session: nil) }.controlSize(.small)
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+            }
+            ForEach(tasks) { task in TaskRow(task: task).tag(task.id) }
+        }
+        .overlay {
+            if tasks.isEmpty && !(filter == .needsYou && !model.waitingApps.isEmpty) {
+                Text(emptyText).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(30)
+            }
+        }
+        .navigationTitle(filter.title)
+    }
+
+    private var emptyText: String {
+        if model.state.tasks.isEmpty {
+            return t("还没有任务。在任一 agent 的对话里说「用 tama 发给 codex …」，任务就会出现在这里。",
+                     "No tasks yet. Tell any agent \"use tama to send … to codex\" and the task shows up here.")
+        }
+        switch filter {
+        case .needsYou: return t("没有要你处理的事", "Nothing needs you")
+        case .active: return t("没有进行中的任务", "Nothing in progress")
+        default: return t("没有任务", "No tasks")
+        }
+    }
+}
+
+struct TaskRow: View {
+    let task: TaskInfo
+
+    var body: some View {
+        let look = TaskLook(task)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: look.symbol).foregroundStyle(look.tint).frame(width: 16).padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(firstLine(task.text)).lineLimit(2)
+                HStack(spacing: 4) {
+                    Text("#\(task.id)").monospacedDigit()
+                    Text("·")
+                    Text("\(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent))")
+                    Spacer(minLength: 4)
+                    Text(Labels.ago(task.finished ?? task.created))
+                }
+                .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 3)
     }
 }
 
@@ -78,7 +176,7 @@ struct FailedView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(t("连不上 agentama", "Cannot reach agentama"), systemImage: "exclamationmark.triangle").font(.title3)
+            Label(t("连不上 agentama 的后台服务", "Cannot reach agentama's background service"), systemImage: "exclamationmark.triangle").font(.title3)
             ScrollView {
                 Text(message).font(.system(.callout, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -95,166 +193,6 @@ struct FailedView: View {
     }
 }
 
-struct EmptyTeamView: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 40)).foregroundStyle(.secondary)
-            Text(t("还没有接入任何 agent", "No agents connected yet")).font(.title3)
-            Text(t("把 Codex、Antigravity、Claude Code 里的对话接进来，它们就能互相派活、回消息。",
-                   "Connect conversations in Codex, Antigravity or Claude Code, and they can hand each other tasks."))
-                .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-            Button(t("接入第一个 agent", "Connect the first agent")) {
-                openWindow(id: "connect")
-                NSApp.activate(ignoringOtherApps: true)
-            }
-            .buttonStyle(.borderedProminent)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-// ───────────────────────── agents
-
-func statusColor(_ s: String) -> Color {
-    switch s {
-    case "busy": return .blue
-    case "idle": return .green
-    case "listening": return .teal
-    default: return .gray
-    }
-}
-
-struct AgentStrip: View {
-    @EnvironmentObject var model: AppModel
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(model.agents) { a in
-                    HStack(spacing: 6) {
-                        Circle().fill(a.attention != nil ? .orange : statusColor(a.status)).frame(width: 8, height: 8)
-                        Text(a.id).fontWeight(.medium)
-                        Text(a.attention != nil ? t("等你处理", "needs you") : Labels.status(a.status)).foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
-                    .help(Labels.app(a.app) + (a.session.map { " · " + $0 } ?? ""))
-                    .onTapGesture { model.openConversation(agent: a.id, session: nil) }
-                }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 8)
-        }
-    }
-}
-
-// ───────────────────────── board
-
-struct BoardView: View {
-    @EnvironmentObject var model: AppModel
-
-    var body: some View {
-        let active = model.queued + model.working
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
-                if model.needsYou > 0 {
-                    SectionTitle(title: t("等你处理", "Needs you"), count: model.needsYou, accent: .orange)
-                    ForEach(model.waitingApps) { AttentionCard(agent: $0) }
-                    ForEach(model.forYou) { TaskCard(task: $0) }
-                }
-                SectionTitle(title: t("进行中", "In progress"), count: active.count)
-                if active.isEmpty {
-                    Text(model.finished.isEmpty
-                         ? t("还没有任务。在任一 agent 的对话里说「用 tama 发给 codex …」，任务就会出现在这里。",
-                             "No tasks yet. Tell any agent \"use tama to send … to codex\" and the task shows up here.")
-                         : t("没有进行中的任务。", "Nothing in progress."))
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        .padding(.vertical, 4)
-                }
-                ForEach(active) { TaskCard(task: $0) }
-                if !model.finished.isEmpty {
-                    SectionTitle(title: t("已完成", "Finished"), count: model.finished.count).padding(.top, 6)
-                    ForEach(model.finished) { TaskCard(task: $0) }
-                }
-            }
-            .padding(12)
-        }
-    }
-}
-
-struct SectionTitle: View {
-    let title: String
-    let count: Int
-    var accent: Color? = nil
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title).font(.subheadline).fontWeight(.semibold).foregroundStyle(accent ?? .primary)
-            Text("\(count)").font(.caption).foregroundStyle(.secondary)
-        }
-    }
-}
-
-struct TaskCard: View {
-    @EnvironmentObject var model: AppModel
-    let task: TaskInfo
-
-    private var tint: Color {
-        switch task.status {
-        case "failed": return .red
-        case "canceled": return .gray
-        case "done": return .green
-        case "working": return task.toAgent == "human" ? .orange : .blue
-        default: return .secondary
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 4) {
-                Text("#\(task.id)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                Text("\(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent))").font(.caption).fontWeight(.medium)
-                Spacer(minLength: 0)
-                if task.batch != nil { Image(systemName: "square.stack").font(.caption2).foregroundStyle(.secondary).help(t("一起派出的任务", "Sent together")) }
-                if task.parent != nil { Image(systemName: "arrow.turn.down.right").font(.caption2).foregroundStyle(.secondary).help(t("子任务 #", "Sub-task of #") + "\(task.parent!)") }
-            }
-            Text(task.text).font(.callout).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-            HStack {
-                Text(Labels.status(of: task)).font(.caption2).foregroundStyle(tint)
-                Spacer()
-                Text(Labels.ago(task.finished ?? task.created)).font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.35)))
-        .contentShape(Rectangle())
-        .onTapGesture { model.selectedTask = task.id }
-    }
-}
-
-struct AttentionCard: View {
-    @EnvironmentObject var model: AppModel
-    let agent: AgentInfo
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                Text(agent.id).fontWeight(.medium)
-                Text(Labels.app(agent.app)).font(.caption).foregroundStyle(.secondary)
-            }
-            Text(agent.attention ?? "").font(.callout).lineLimit(3)
-            Button(t("去处理", "Open")) { model.openConversation(agent: agent.id, session: nil) }.controlSize(.small)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
-    }
-}
-
 // ───────────────────────── one task
 
 struct TaskDetailView: View {
@@ -265,10 +203,8 @@ struct TaskDetailView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Button { model.selectedTask = nil } label: { Label(t("看板", "Board"), systemImage: "chevron.left") }.buttonStyle(.borderless)
-                Spacer()
                 Text("#\(task.id)").font(.headline)
-                Text(Labels.status(of: task)).foregroundStyle(.secondary)
+                Text(Labels.status(of: task)).foregroundStyle(TaskLook(task).tint)
                 Spacer()
                 if task.isOpen {
                     Button(t("取消任务", "Cancel task"), role: .destructive) { model.perform { try await model.client.cancel(task: task.id) } }
