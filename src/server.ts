@@ -6,10 +6,27 @@ import { isAbsolute, resolve as resolvePath } from "node:path";
 import YAML from "yaml";
 import { dataFile, editConfigFile, HUMAN, type AgentConfig, type HubConfig } from "./config.js";
 import { allowCodexTools, codexConfigFile, connectGuide, installMcp, renderInstructions } from "./connect.js";
-import { detectApps, listAntigravityConversations, listCodexThreads } from "./discover.js";
+import { detectApps, listAntigravityConversations, listCodexThreads, type DetectedApps } from "./discover.js";
 import { builtinDrivers } from "./drivers/index.js";
 import type { DriverFactory } from "./drivers/types.js";
-import { Hub, HubError } from "./hub.js";
+import { appOf, Hub, HubError } from "./hub.js";
+import {
+  APP_AGENT,
+  APPS,
+  defaultPaths,
+  hasInstructions,
+  installAppMcp,
+  isApp,
+  mcpUrl as appMcpUrl,
+  removeAppMcp,
+  removeInstructions,
+  runCommand,
+  TODO,
+  writeInstructions,
+  type AppId,
+  type OnboardPaths,
+  type Runner,
+} from "./onboard.js";
 import { createMcpServer, MAX_WAIT_SECONDS } from "./mcp.js";
 import { systemOs, type OsAdapter } from "./os.js";
 import { Store } from "./store.js";
@@ -77,6 +94,20 @@ export interface StartOptions {
   log?: (msg: string) => void;
   tickMs?: number;
   dbPath?: string;
+  /** One-click setup: where the apps keep their files, how to run their CLIs, how to see what is installed (tests). */
+  onboard?: {
+    paths?: OnboardPaths;
+    run?: Runner;
+    detect?: () => DetectedApps;
+    newestSession?: (app: AppId) => Promise<string | undefined>;
+  };
+}
+
+/** The conversation agentama follows at first for a newly connected app: the most recent one. */
+async function newestSession(app: AppId): Promise<string | undefined> {
+  if (app === "codex") return listCodexThreads().find((t) => t.desktop)?.id;
+  if (app === "antigravity") return (await listAntigravityConversations())[0]?.id;
+  return undefined;
 }
 
 export interface RunningHub {
@@ -109,6 +140,57 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
     log: opts.log,
     intro: (id) => renderInstructions(config, id),
   });
+
+  // ── one-click setup of the apps agentama knows
+  const paths = opts.onboard?.paths ?? defaultPaths();
+  const run = opts.onboard?.run ?? runCommand;
+  const detect = opts.onboard?.detect ?? detectApps;
+  const firstSession = opts.onboard?.newestSession ?? newestSession;
+  /** The agent that stands for an app (the first one using its usual driver). */
+  const agentFor = (app: AppId) =>
+    [...hub.agents.values()].find((rt) => appOf(rt.config) === app && rt.config.driver === APP_AGENT[app].config.driver)?.id ?? null;
+  const appStatus = (app: AppId, apps: DetectedApps) => {
+    const agent = agentFor(app);
+    const rt = agent ? hub.agents.get(agent)! : undefined;
+    const mcpOk = !!agent && appMcpUrl(app, paths) === `${url}/mcp?agent=${agent}`;
+    const instructions = hasInstructions(app, paths);
+    return {
+      app,
+      installed: apps[app].installed,
+      running: apps[app].running ?? null,
+      agent,
+      mcp: mcpOk,
+      instructions,
+      connected: !!agent && mcpOk && instructions,
+      /** The app has called agentama's tools at least once. */
+      live: rt?.mcpSeenAt != null,
+      todo: TODO[app],
+    };
+  };
+  const connectApp = async (app: AppId) => {
+    let id = agentFor(app);
+    if (!id) {
+      const base = APP_AGENT[app].name;
+      id = base;
+      for (let n = 2; hub.agents.has(id); n++) id = `${base}-${n}`;
+      const cfg = { ...APP_AGENT[app].config };
+      const s = await firstSession(app).catch(() => undefined);
+      if (s) cfg.session = s;
+      hub.addAgent(id, cfg);
+      persistTeam(config, { agent: id });
+    }
+    await installAppMcp(app, `${url}/mcp?agent=${id}`, paths, run);
+    writeInstructions(app, renderInstructions(config, id), paths);
+  };
+  const disconnectApp = async (app: AppId) => {
+    removeInstructions(app, paths);
+    await removeAppMcp(app, paths, run);
+    const id = agentFor(app);
+    if (id) {
+      await hub.removeAgent(id);
+      persistTeam(config, { removed: id });
+    }
+  };
 
   const sseClients = new Set<ServerResponse>();
   hub.on("event", (ev) => {
@@ -149,7 +231,23 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
 
       // ── team setup (the app's connect window)
       const configDir = config.configPath ? dirname(config.configPath) : process.cwd();
-      if (path === "/api/setup/apps" && req.method === "GET") return send(res, 200, detectApps());
+      if (path === "/api/setup/apps" && req.method === "GET") return send(res, 200, detect());
+      if (path === "/api/setup/onboard" && req.method === "GET") {
+        const apps = detect();
+        return send(res, 200, { apps: APPS.map((a) => appStatus(a, apps)) });
+      }
+      const onboardMatch = path.match(/^\/api\/setup\/onboard\/([^/]+)$/);
+      if (onboardMatch && (req.method === "POST" || req.method === "DELETE")) {
+        const app = decodeURIComponent(onboardMatch[1]);
+        if (!isApp(app)) return send(res, 404, { error: `agentama cannot set up "${app}" by itself` });
+        try {
+          if (req.method === "POST") await connectApp(app);
+          else await disconnectApp(app);
+        } catch (e) {
+          throw e instanceof HubError ? e : new HubError((e as Error).message);
+        }
+        return send(res, 200, { app: appStatus(app, detect()) });
+      }
       if (path === "/api/setup/codex-threads" && req.method === "GET") {
         try {
           return send(res, 200, { threads: listCodexThreads() });

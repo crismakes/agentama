@@ -42,6 +42,9 @@ bar app shows the board and notifies the human.
 - **Drivers degrade to `manual`** (clipboard + notification) so any harness works on day one.
 - **Interfaces: MCP (Streamable HTTP, identity via `?agent=`, server name `agentama`) + CLI + HTTP API** for the app.
   stdio bridge for stdio-only clients. Claude-specific features are optional extras, never core.
+- **One-click setup (decided 2026-12-08).** Like other tools: detect the apps, click Connect. Instructions go into each
+  app's global instruction file instead of one conversation, so every conversation (also ones the user opens) knows
+  agentama. No conversation to pick: tasks by name open new ones, and any conversation id works.
 - **Native menu bar app instead of a web dashboard (decided 2026-12-06).** The human works in the agents' apps;
   agentama only needs a glanceable board and notifications. No task composer in the app (removed 2026-12-07): the
   owner tells one agent what to do and it hands out the work (`agentama send` and `POST /api/tasks` remain). The hub's JSON API stays, so other UIs can be built.
@@ -55,6 +58,9 @@ bar app shows the board and notifies the human.
   `src/mcp.ts` — MCP tools `whoami send reply tasks inbox wait`
 - `src/connect.ts` — per-agent setup steps (MCP command or config entry, instructions), `installMcp` for Codex and
   Antigravity; shared by `agentama connect` and the app
+- `src/onboard.ts` — one-click setup per app (`/api/setup/onboard[/:app]`): agent, user-wide MCP entry, instructions
+  as a marked block in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md`, or the `agentama` plugin in `~/.gemini/config/plugins/`
+  (Antigravity loads plugins there; a plugin's `rules/AGENTS.md` is always on). Disconnect removes only those.
 - `src/discover.ts` — local, read-only probes for the setup window: installed apps, Codex threads (`state_*.sqlite`,
   fallback `session_index.jsonl`), Antigravity conversations (its local API)
 - `src/cli/index.ts` — `agentama` CLI (alias `tama`); `templates/agent.md` — the instruction block every agent gets

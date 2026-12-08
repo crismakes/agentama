@@ -98,6 +98,21 @@ struct ConnectGuide: Codable {
     let instructions: Instructions
 }
 
+/// One app agentama can set up by itself (GET /api/setup/onboard).
+struct AppSetup: Codable, Identifiable, Equatable {
+    let app: String
+    let installed: Bool
+    let running: Bool?
+    let agent: String?
+    let mcp: Bool
+    let instructions: Bool
+    let connected: Bool
+    /// The app has called agentama's tools at least once.
+    let live: Bool
+    let todo: [String]
+    var id: String { app }
+}
+
 struct DetectedApp: Codable {
     let installed: Bool
     let running: Bool?

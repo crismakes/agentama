@@ -6,6 +6,7 @@ struct ConnectView: View {
     @EnvironmentObject var model: AppModel
     @State private var selection: String?
     @State private var adding = false
+    @State private var onboarding = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -26,19 +27,29 @@ struct ConnectView: View {
                         .tag(a.id)
                     }
                 }
-                .onChange(of: selection) { s in if s != nil { adding = false } }
+                .onChange(of: selection) { s in if s != nil { adding = false; onboarding = false } }
                 Divider()
-                Button {
-                    selection = nil
-                    adding = true
-                } label: { Label(t("添加 agent", "Add agent"), systemImage: "plus") }
-                    .buttonStyle(.borderless)
-                    .padding(10)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        selection = nil
+                        adding = false
+                        onboarding = true
+                    } label: { Label(t("一键接入", "Connect apps"), systemImage: "bolt") }
+                    Button {
+                        selection = nil
+                        onboarding = false
+                        adding = true
+                    } label: { Label(t("手动添加 agent", "Add agent by hand"), systemImage: "plus") }
+                }
+                .buttonStyle(.borderless)
+                .padding(10)
             }
             .frame(width: 220)
             Divider()
             Group {
-                if adding || model.agents.isEmpty {
+                if onboarding || (model.agents.isEmpty && !adding) {
+                    OnboardView()
+                } else if adding {
                     AddAgentView { id in
                         adding = false
                         selection = id
@@ -54,6 +65,7 @@ struct ConnectView: View {
         }
         .onAppear {
             if CommandLine.arguments.contains("--add") { adding = true } // handy while developing
+            else if model.agents.isEmpty || CommandLine.arguments.contains("--onboard") { onboarding = true }
             else if selection == nil { selection = model.agents.first?.id }
         }
     }

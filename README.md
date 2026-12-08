@@ -50,14 +50,20 @@ npm install && npm run build && npm link     # agentama's background service and
 app/build.sh && open app/build/agentama.app  # the menu bar app (macOS 13+); it starts agentama for you
 ```
 
-Then click the menu bar icon → **接入 / Connect**:
+Then click the menu bar icon → **接入 / Connect** → **一键接入 / Connect apps**. agentama lists the apps it found
+(Claude Code, Codex, Antigravity); **Connect** (or **Connect all**) does the whole setup for each:
 
-1. **Add agents.** Pick the app (Codex, Antigravity, Claude Code, Claude Code headless, or anything else). For Codex
-   and Antigravity, pick the conversation from a list: tasks are delivered straight into it.
-   In Claude Code you talk to it yourself; it receives tasks and answers with the `wait` tool.
-2. **Connect each one.** Step 1 gives it the agentama MCP tools: one button for Codex and Antigravity, a command to
-   copy for Claude Code. Step 2 tells it how agentama works: sent into its conversation with one click, or text to
-   paste. The window shows when its MCP connection is live.
+1. adds the agent (`claude`, `codex`, `antigravity`);
+2. gives the app agentama's MCP tools for every conversation (`claude mcp add --scope user`, `codex mcp add`,
+   `~/.gemini/config/mcp_config.json`);
+3. writes agentama's instructions where every conversation of that app reads them: a marked block in
+   `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and an `agentama` plugin in `~/.gemini/config/plugins/` for
+   Antigravity. Your own content in those files is left alone.
+
+Left for you, because the apps only pick things up at certain moments: new Claude Code sessions get it (open ones do
+not); quit and reopen Codex once; Antigravity asks once per conversation before its first agentama call.
+**Disconnect** removes exactly what agentama wrote. Other apps (or Claude Code run headless) are added by hand under
+**手动添加 / Add agent by hand**.
 
 agentama keeps its config in `~/.agentama/config.yaml` and its data in `~/.agentama/data.db` (set `AGENTAMA_HOME` to
 move them); an `agentama.yaml` in the current folder or above takes precedence. Changes made in the app are written

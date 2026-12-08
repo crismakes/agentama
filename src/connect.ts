@@ -19,7 +19,8 @@ const DELIVERY_NOTES: Record<string, string> = {
 /** For agents the hub cannot deliver into: how answers reach them. */
 const WAIT_NOTE =
   "\n\nAnswers and tasks reach you through the `wait` tool (it blocks without using tokens) or `inbox`: after sending, call `wait`. " +
-  "In Claude Code you can instead run `agentama wait --agent {{agent}} --forever` as a background command; you are resumed when it exits.";
+  "In Claude Code you can instead run `agentama wait --agent {{agent}} --forever` as a background command; you are resumed when it exits. " +
+  "All your sessions share the one identity {{agent}}: answers go to whichever session calls wait/inbox first, so use one session at a time for agentama work.";
 
 /** Drivers that cannot deliver into the agent's conversation: it fetches with wait/inbox. */
 const PULLS = new Set(["pull"]);
@@ -81,7 +82,7 @@ export function connectGuide(cfg: HubConfig, agent: string, hubUrl: string): Con
 
   let mcp: ConnectGuide["mcp"];
   if (a.driver === "exec" && a.preset === "claude-code") mcp = { kind: "auto" };
-  else if (app === "claude-code") mcp = { kind: "command", command: `claude mcp add --transport http agentama "${mcpUrl}"`, where: "project", verified: true };
+  else if (app === "claude-code") mcp = { kind: "command", command: `claude mcp add --scope user --transport http agentama "${mcpUrl}"`, where: "anywhere", verified: true };
   else if (app === "codex") mcp = { kind: "command", command: `codex mcp add agentama --url "${mcpUrl}"`, where: "anywhere", verified: true, installable: true };
   // The Antigravity desktop app reads this file for every conversation (its built-in docs say so; `agy mcp add`
   // writes the same file). It is global, so only one Antigravity agent per machine can have its own MCP identity.

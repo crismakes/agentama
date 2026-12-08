@@ -24,10 +24,10 @@ final class HubClient {
         self.base = base
     }
 
-    private func request(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> Data {
+    private func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> Data {
         var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = method
-        req.timeoutInterval = 15
+        req.timeoutInterval = timeout
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "content-type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -70,6 +70,21 @@ final class HubClient {
         let r = try await get("api/setup/antigravity-conversations", as: R.self)
         if r.conversations.isEmpty, let e = r.error { throw HubAPIError(message: e) }
         return r.conversations
+    }
+
+    func onboard() async throws -> [AppSetup] {
+        struct R: Decodable { let apps: [AppSetup] }
+        return try await get("api/setup/onboard", as: R.self).apps
+    }
+
+    /// One click: add the agent, give the app agentama's tools and write its instructions.
+    func connectApp(_ app: String) async throws {
+        _ = try await request("POST", "api/setup/onboard/\(app)", timeout: 90)
+    }
+
+    /// Undo connectApp: removes only what agentama wrote, and the agent.
+    func disconnectApp(_ app: String) async throws {
+        _ = try await request("DELETE", "api/setup/onboard/\(app)", timeout: 90)
     }
 
     func addAgent(_ fields: [String: Any]) async throws {
