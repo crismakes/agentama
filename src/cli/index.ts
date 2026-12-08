@@ -102,7 +102,6 @@ agents:
   review:
     driver: antigravity     # EXPERIMENTAL: delivers into an Antigravity conversation via \`agentapi send-message\`
     session: ANTIGRAVITY_CONVERSATION_ID
-    role: reviewer
   # any agent can use  driver: manual  — copies the message to your clipboard and notifies you to paste it
 
 # Codex and Antigravity open a new conversation for each new task (in the folder of the current one);

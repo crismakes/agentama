@@ -51,12 +51,12 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
       const snap = hub.snapshot();
       const me = snap.agents.find((a) => a.id === agentId)!;
       const lines = [
-        `You are "${agentId}"${me.role ? ` — ${me.role}` : ""}${me.session ? `, in conversation ${me.session}` : ""}.`,
+        `You are "${agentId}"${me.session ? `, in conversation ${me.session}` : ""}.`,
         "",
-        "Agents (name, role, app, conversation, status):",
+        "Agents (name, app, conversation, status):",
         ...snap.agents
           .filter((a) => a.id !== agentId)
-          .map((a) => `- ${a.id}${a.role ? ` (${a.role})` : ""} [${a.app}${a.session ? `, ${a.session}` : ""}, ${a.status}]${a.id === HUMAN ? " — the user" : ""}`),
+          .map((a) => `- ${a.id} [${a.app}${a.session ? `, ${a.session}` : ""}, ${a.status}]${a.id === HUMAN ? " — the user" : ""}`),
         "",
         "How it works:",
         "- send(to, text) hands a task to another agent; it is delivered into that agent's conversation. Its answer comes back to you.",

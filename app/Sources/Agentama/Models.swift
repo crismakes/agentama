@@ -3,7 +3,6 @@ import Foundation
 /// An agent as the hub sees it (`/api/state` → agents).
 struct AgentInfo: Codable, Identifiable, Equatable {
     let id: String
-    let role: String?
     let driver: String
     let app: String
     let cwd: String?

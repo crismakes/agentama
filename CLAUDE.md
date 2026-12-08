@@ -10,7 +10,8 @@ bar app shows the board and notifies the human.
 - **It is an open-source product, not our demo.** A new user must get from installing to working agents in the
   menu bar app without editing YAML or reading source.
 - **A bridge, not a team (decided 2026-12-06).** The owner talks to each agent in its own app; what was missing is
-  agents reaching each other. So: no lead, no groups, no threads, no @mentions. The unit is a **task** that records
+  agents reaching each other. So: no lead, no groups, no threads, no @mentions, no roles (dropped 2026-12-08:
+  the task text says what to do; a `role:` left in an old config is ignored). The unit is a **task** that records
   sender + sender's conversation id and assignee + assignee's conversation id. Agents are addressed by name or
   conversation id.
 - **Answers always go back to the sender.** `reply(task, text)`, or — for a turn the hub started — the turn's final

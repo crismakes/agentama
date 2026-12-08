@@ -45,13 +45,13 @@ afterAll(async () => {
 
 describe("team setup over the API", () => {
   it("adds an agent while running and writes it to the config file, keeping comments", async () => {
-    const r = await call("POST", "/api/agents", { id: "dev", driver: "codex-desktop", role: "开发", session: "thread-1" });
+    const r = await call("POST", "/api/agents", { id: "dev", driver: "codex-desktop", session: "thread-1" });
     expect(r.status).toBe(200);
-    expect(r.body.agent).toMatchObject({ id: "dev", driver: "codex-desktop", app: "codex", role: "开发", status: "idle", pushes: true });
+    expect(r.body.agent).toMatchObject({ id: "dev", driver: "codex-desktop", app: "codex", status: "idle", pushes: true });
     const text = readFileSync(file, "utf8");
     expect(text).toContain("# my team — keep this comment");
     expect(text).toContain("# inline note");
-    expect(fileYaml().agents.dev).toEqual({ driver: "codex-desktop", role: "开发", session: "thread-1" });
+    expect(fileYaml().agents.dev).toEqual({ driver: "codex-desktop", session: "thread-1" });
     const state = (await call("GET", "/api/state")).body;
     expect(state.agents.map((a: any) => a.id)).toContain("dev");
     expect(state.configPath).toBe(file);
@@ -74,10 +74,10 @@ describe("team setup over the API", () => {
   });
 
   it("edits an agent: settings change, the driver restarts, the file follows", async () => {
-    const r = await call("PUT", "/api/agents/dev", { role: "reviewer", session: "thread-2" });
-    expect(r.body.agent).toMatchObject({ role: "reviewer", session: "thread-2" });
-    expect(fileYaml().agents.dev).toMatchObject({ role: "reviewer", session: "thread-2", driver: "codex-desktop" });
-    expect((await call("PUT", "/api/agents/human", { role: "x" })).body.error).toMatch(/cannot be changed/);
+    const r = await call("PUT", "/api/agents/dev", { session: "thread-2" });
+    expect(r.body.agent).toMatchObject({ session: "thread-2" });
+    expect(fileYaml().agents.dev).toMatchObject({ session: "thread-2", driver: "codex-desktop" });
+    expect((await call("PUT", "/api/agents/human", { session: "x" })).body.error).toMatch(/cannot be changed/);
   });
 
   it("turns off Codex's per-call confirmation only when asked, and only for Codex", async () => {
@@ -99,7 +99,7 @@ describe("team setup over the API", () => {
   it("gives connect steps per app, and sends instructions into a push agent", async () => {
     const g = (await call("GET", "/api/agents/dev/connect")).body;
     expect(g.mcp).toMatchObject({ kind: "command", command: `codex mcp add agentama --url "${base}/mcp?agent=dev"` });
-    expect(g.instructions.text).toContain("You are **dev** (reviewer)");
+    expect(g.instructions.text).toContain("You are **dev**.");
     const solo = (await call("GET", "/api/agents/solo/connect")).body;
     expect(solo.instructions.how).toBe("paste");
     expect(solo.mcp.kind).toBe("generic");
@@ -140,10 +140,10 @@ describe("config file written by the app", () => {
       const res = await fetch(`${hub.url}/api/agents`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id: "claude", driver: "pull", app: "claude-code", role: "负责人" }),
+        body: JSON.stringify({ id: "claude", driver: "pull", app: "claude-code" }),
       });
       expect(res.status).toBe(200);
-      expect(readFileSync(f, "utf8")).toBe("# starter\nport: 7420\nagents:\n  claude:\n    driver: pull\n    app: claude-code\n    role: 负责人\n");
+      expect(readFileSync(f, "utf8")).toBe("# starter\nport: 7420\nagents:\n  claude:\n    driver: pull\n    app: claude-code\n");
     } finally {
       await hub.close();
     }
@@ -153,7 +153,7 @@ describe("config file written by the app", () => {
 describe("connect steps for Antigravity", () => {
   it("gives the mcp_config.json entry the desktop app reads, not an agy command", async () => {
     const { connectGuide } = await import("../src/connect.js");
-    const cfg = { port: 7420, agents: { review: { driver: "antigravity", session: "c1", role: "审查" } } } as any;
+    const cfg = { port: 7420, agents: { review: { driver: "antigravity", session: "c1" } } } as any;
     const g = connectGuide(cfg, "review", "http://127.0.0.1:7420");
     expect(g.mcp.kind).toBe("json");
     expect(g.mcp.file).toBe("~/.gemini/config/mcp_config.json");

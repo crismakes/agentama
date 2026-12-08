@@ -85,11 +85,9 @@ agents:
   codex:
     driver: codex-desktop   # EXPERIMENTAL
     session: <codex thread id>
-    role: developer
   review:
     driver: antigravity     # EXPERIMENTAL
     session: <antigravity conversation id>
-    role: reviewer
   tests:
     driver: exec
     preset: claude-code     # headless Claude Code, resuming one session across turns

@@ -8,8 +8,6 @@ export interface AgentConfig {
   driver: string;
   /** Which app the agent lives in (claude-code | codex | antigravity | other); used for setup help. */
   app?: string;
-  /** Free-text role, shown to other agents (e.g. "developer", "reviewer"). */
-  role?: string;
   /** Native session / thread id in the agent's own harness, if the driver needs one. */
   session?: string;
   /** Working directory for drivers that spawn processes; the default folder for new conversations. */
@@ -114,9 +112,10 @@ export function normalizeConfig(raw: any, configPath?: string): HubConfig {
     if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Invalid agent id "${id}": use letters, digits, - or _`);
     if (id === "all") throw new Error(`"all" is reserved and cannot be an agent id`);
     agents[id] = { driver: "manual", ...(a ?? {}) };
+    delete (agents[id] as any).role; // roles were dropped: the task text says what to do
     if (agents[id].cwd) agents[id].cwd = resolve(base, String(agents[id].cwd));
   }
-  if (!agents[HUMAN]) agents[HUMAN] = { driver: "human", role: "the human owner; makes final decisions" };
+  if (!agents[HUMAN]) agents[HUMAN] = { driver: "human" };
 
   // Data: the data_dir set in the config; else agentama's home folder itself, or .agentama next to a project's config.
   const inHome = !!configPath && resolve(dirname(configPath)) === resolve(agentamaHome());

@@ -54,8 +54,8 @@ function setup(raw: any, opts: { fail?: (agent: string) => string | undefined; n
 const trio = {
   agents: {
     a: { driver: "fake", app: "claude-code", session: "conv-a" },
-    b: { driver: "fake", app: "codex", session: "conv-b", role: "developer" },
-    c: { driver: "fake", app: "antigravity", session: "conv-c", role: "reviewer" },
+    b: { driver: "fake", app: "codex", session: "conv-b" },
+    c: { driver: "fake", app: "antigravity", session: "conv-c" },
   },
 };
 
@@ -180,7 +180,7 @@ describe("delivery", () => {
     const t = setup(trio);
     t.hub.send({ from: "a", to: "conv-c", text: "by conversation id" });
     await flush();
-    expect(t.sent.c[0]).toMatch(/^\[agentama\] For c \(reviewer\)\. This comes from other agents through agentama, not from the user typing here\./);
+    expect(t.sent.c[0]).toMatch(/^\[agentama\] For c\. This comes from other agents through agentama, not from the user typing here\./);
     expect(t.sent.c[0]).toContain("from a (Claude Code, conversation conv-a)");
     expect(t.sent.c[0]).toContain("reply(task=1");
   });

@@ -512,9 +512,8 @@ export class Hub extends EventEmitter {
   }
 
   formatDelivery(agentId: string, results: Task[][], tasks: Task[]): string {
-    const rt = this.agents.get(agentId);
     const parts = [
-      `[agentama] For ${agentId}${rt?.config.role ? ` (${rt.config.role})` : ""}. ` +
+      `[agentama] For ${agentId}. ` +
         `This comes from other agents through agentama, not from the user typing here.`,
     ];
     for (const t of tasks) {
@@ -803,7 +802,6 @@ export class Hub extends EventEmitter {
   agentView(rt: AgentRuntime) {
     return {
       id: rt.id,
-      role: rt.config.role ?? null,
       driver: rt.config.driver,
       app: appOf(rt.config),
       cwd: rt.config.cwd ?? null,

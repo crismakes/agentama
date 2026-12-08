@@ -124,7 +124,6 @@ struct AddAgentView: View {
     @State private var session: String?
     @State private var cwd = ""
     @State private var name = ""
-    @State private var role = ""
     @State private var error: String?
 
     var body: some View {
@@ -160,11 +159,8 @@ struct AddAgentView: View {
                     }
                 }
 
-                step(kind == .codex || kind == .antigravity || kind == .claudeHeadless ? 3 : 2, t("名字和分工", "Name and role"))
-                HStack {
-                    TextField(t("名字（字母、数字、- 或 _）", "Name (letters, digits, - or _)"), text: $name).frame(width: 220)
-                    TextField(t("分工，可不填，例如：开发、审查", "Role, optional, e.g. developer, reviewer"), text: $role)
-                }
+                step(kind == .codex || kind == .antigravity || kind == .claudeHeadless ? 3 : 2, t("名字", "Name"))
+                TextField(t("名字（字母、数字、- 或 _）", "Name (letters, digits, - or _)"), text: $name).frame(width: 220)
 
                 if let error { Text(error).foregroundStyle(.red) }
                 HStack {
@@ -301,8 +297,6 @@ struct AddAgentView: View {
         case .claudeHeadless: fields["driver"] = "exec"; fields["preset"] = "claude-code"; fields["cwd"] = cwd
         case .other: fields["driver"] = "manual"
         }
-        let r = role.trimmingCharacters(in: .whitespaces)
-        if !r.isEmpty { fields["role"] = r }
         let id = fields["id"] as! String
         Task {
             do {
@@ -325,7 +319,6 @@ struct AgentConnectView: View {
     @State private var guide: ConnectGuide?
     @State private var note: String?
     @State private var error: String?
-    @State private var role = ""
     @State private var confirmRemove = false
 
     var body: some View {
@@ -355,11 +348,6 @@ struct AgentConnectView: View {
 
                 Divider()
                 HStack {
-                    TextField(t("分工", "Role"), text: $role).frame(maxWidth: 320)
-                    Button(t("保存", "Save")) {
-                        let r = role
-                        run { try await model.client.updateAgent(agent.id, ["role": r]) }
-                    }
                     Spacer()
                     Button(t("移除", "Remove"), role: .destructive) { confirmRemove = true }
                 }
@@ -367,7 +355,6 @@ struct AgentConnectView: View {
             .padding(20)
         }
         .task {
-            role = agent.role ?? ""
             await loadGuide()
         }
         .confirmationDialog(t("移除 \(agent.id)？它还没完成的任务会标记为失败。", "Remove \(agent.id)? Its open tasks will fail."), isPresented: $confirmRemove) {

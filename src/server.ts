@@ -51,7 +51,7 @@ function send(res: ServerResponse, status: number, body: unknown) {
 
 
 /** Agent settings the app may set. Everything else in the config file is left alone. */
-const EDITABLE = ["driver", "app", "role", "session", "cwd", "preset"] as const;
+const EDITABLE = ["driver", "app", "session", "cwd", "preset"] as const;
 
 function agentInput(b: any, base: AgentConfig | undefined, configDir: string): AgentConfig {
   const out: AgentConfig = { ...(base ?? { driver: "manual" }) };

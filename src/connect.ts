@@ -33,8 +33,7 @@ export function renderInstructions(cfg: HubConfig, agent: string): string {
   return tpl
     .replaceAll("{{delivery_note}}", DELIVERY_NOTES[a.driver] ?? "")
     .replaceAll("{{wait_note}}", PULLS.has(a.driver) ? WAIT_NOTE : "")
-    .replaceAll("{{agent}}", agent)
-    .replaceAll("{{role_suffix}}", a.role ? ` (${a.role})` : "");
+    .replaceAll("{{agent}}", agent);
 }
 
 export interface ConnectGuide {
