@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds build/agentama.app (menu bar only, ad-hoc signed).
 # The app starts the hub with AGENTAMA_HUB_COMMAND if set, else this checkout's dist/cli/index.js
-# (so a local build works without `npm link`). Installed elsewhere, it falls back to `ahub serve`.
+# (so a local build works without `npm link`). Installed elsewhere, it falls back to `agentama serve`.
 set -euo pipefail
 cd "$(dirname "$0")"
 REPO="$(cd .. && pwd)"

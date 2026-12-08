@@ -13,9 +13,10 @@ function config(opts: { config?: string }): HubConfig {
   return loadConfig(opts.config);
 }
 
-function hubUrl(opts: { hub?: string; config?: string }): string {
-  if (opts.hub) return opts.hub.replace(/\/$/, "");
-  if (process.env.AGENT_HUB_URL) return process.env.AGENT_HUB_URL.replace(/\/$/, "");
+function hubUrl(opts: { url?: string; config?: string }): string {
+  const env = process.env.AGENTAMA_URL ?? process.env.AGENT_HUB_URL; // the second: name before the rename
+  if (opts.url) return opts.url.replace(/\/$/, "");
+  if (env) return env.replace(/\/$/, "");
   let port = 7420;
   try {
     port = config(opts).port;
@@ -31,7 +32,7 @@ async function api(opts: any, path: string, init?: RequestInit): Promise<any> {
   try {
     res = await fetch(url, { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } });
   } catch {
-    console.error(`Cannot reach the hub at ${hubUrl(opts)}. Start it with: ahub serve`);
+    console.error(`Cannot reach agentama at ${hubUrl(opts)}. Start it with: agentama serve`);
     process.exit(2);
   }
   const body = await res.json().catch(() => ({}));
@@ -42,14 +43,14 @@ async function api(opts: any, path: string, init?: RequestInit): Promise<any> {
   return body;
 }
 
-const common = (c: Command) => c.option("-c, --config <path>", `path to ${CONFIG_FILE}`).option("--hub <url>", "hub URL (default from config or AGENT_HUB_URL)");
+const common = (c: Command) => c.option("-c, --config <path>", `path to ${CONFIG_FILE}`).option("--url <url>", "agentama's URL (default from config or AGENTAMA_URL)");
 
-program.name("ahub").description("agentama: a bridge between coding agents in different apps. They hand each other tasks; answers come back.").version("0.2.0");
+program.name("agentama").description("agentama: a bridge between coding agents in different apps. They hand each other tasks; answers come back.").version("0.2.0");
 
 common(
   program
     .command("serve")
-    .description("Start the hub (MCP endpoint and API for the agentama app)")
+    .description("Start agentama in the background: the MCP endpoint and the API for the menu bar app")
     .option("-p, --port <n>", "port")
     .option("--no-notify", "no desktop notifications (the agentama app shows its own)"),
 ).action(async (opts) => {
@@ -88,7 +89,7 @@ program
     }
     writeFileSync(
       p,
-      `# agentama. Start it with: ahub serve
+      `# agentama. Start it with: agentama serve
 port: 7420
 
 agents:
@@ -110,10 +111,10 @@ agents:
 # stale_after_minutes: 30    # alert when an agent has been busy this long
 `,
     );
-    console.log(`Wrote ${p}. Edit it, then:\n  ahub serve\n  ahub connect <agent>   # how to plug each agent in`);
+    console.log(`Wrote ${p}. Edit it, then:\n  agentama serve\n  agentama connect <agent>   # how to plug each agent in`);
   });
 
-common(program.command("connect <agent>").description("Show how to connect an agent's harness to the hub, and its instructions")).action((agent, opts) => {
+common(program.command("connect <agent>").description("Show how to connect an agent's app to agentama, and its instructions")).action((agent, opts) => {
   const cfg = config(opts);
   if (!cfg.agents[agent]) {
     console.error(`Unknown agent "${agent}". Known: ${Object.keys(cfg.agents).join(", ")}`);
@@ -128,7 +129,7 @@ common(program.command("connect <agent>").description("Show how to connect an ag
   } else if (g.mcp.kind === "json") {
     console.log(`Add this to ${g.mcp.file} (merge into "mcpServers" if it has some), then refresh MCP servers in the app:\n\n${g.mcp.json}\n`);
   } else if (g.mcp.kind === "auto") {
-    console.log("Nothing to do: the hub passes the MCP config to each headless run.\n");
+    console.log("Nothing to do: agentama passes the MCP config to each headless run.\n");
   } else if (g.mcp.kind === "generic") {
     console.log(`HTTP (Streamable):  ${g.mcpUrl}\nstdio:              ${g.mcp.stdio}\n`);
   }
@@ -137,7 +138,7 @@ common(program.command("connect <agent>").description("Show how to connect an ag
     console.log(`# 2. Send these instructions as a message in ${agent}'s conversation (the agentama app can send them for you).`);
     console.log(`#    They belong to that conversation only, so do not put them in a global rules file.\n`);
   } else if (i.how === "file") {
-    console.log(`# 2. Add these instructions to ${i.cwd ? join(i.cwd, i.file!) : i.file} (or run: ahub instructions ${agent} >> ${i.file})\n`);
+    console.log(`# 2. Add these instructions to ${i.cwd ? join(i.cwd, i.file!) : i.file} (or run: agentama instructions ${agent} >> ${i.file})\n`);
   } else {
     console.log(`# 2. Paste these instructions into ${agent}'s conversation${i.file ? `, or add them to ${i.file}` : ""}\n`);
   }
@@ -155,7 +156,7 @@ common(program.command("instructions <agent>").description("Print the instructio
   },
 );
 
-common(program.command("mcp").description("Run a stdio MCP server for one agent (bridges to the running hub)").requiredOption("--agent <id>")).action(
+common(program.command("mcp").description("Run a stdio MCP server for one agent (bridges to the running agentama)").requiredOption("--agent <id>")).action(
   async (opts) => {
     const { runStdioBridge } = await import("../stdio.js");
     await runStdioBridge(hubUrl(opts), opts.agent);

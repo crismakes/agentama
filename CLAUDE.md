@@ -1,4 +1,4 @@
-# agentama (package currently named agent-hub, CLI `ahub`)
+# agentama (npm package `agentama`, CLI `agentama`, alias `tama`)
 
 A lightweight, open-source bridge between coding agents that live in different apps (Claude Code, Codex Desktop,
 Antigravity, Gemini CLI, …): they hand each other tasks, and answers come back to the conversation that asked.
@@ -36,13 +36,15 @@ bar app shows the board and notifies the human.
 - **Turns the user starts in the app close nothing.** Only hub-started turns turn final output into answers.
 - **Deliveries say where they come from** (`[agentama] … not from the user typing here`, sender + conversation id):
   Codex gets them as ordinary user messages, so the text is the only marker.
+- **Users never see the word "hub" (decided 2026-12-08).** The product is agentama; the background process is
+  "agentama" or "agentama's background service". `Hub` stays as the internal class name.
 - **Deterministic, no LLM in the hub.** Routing, queues, depth limit, stale alerts are plain code.
 - **Drivers degrade to `manual`** (clipboard + notification) so any harness works on day one.
 - **Interfaces: MCP (Streamable HTTP, identity via `?agent=`, server name `agentama`) + CLI + HTTP API** for the app.
   stdio bridge for stdio-only clients. Claude-specific features are optional extras, never core.
 - **Native menu bar app instead of a web dashboard (decided 2026-12-06).** The human works in the agents' apps;
   agentama only needs a glanceable board and notifications. No task composer in the app (removed 2026-12-07): the
-  owner tells one agent what to do and it hands out the work (`ahub send` and `POST /api/tasks` remain). The hub's JSON API stays, so other UIs can be built.
+  owner tells one agent what to do and it hands out the work (`agentama send` and `POST /api/tasks` remain). The hub's JSON API stays, so other UIs can be built.
 
 ## Layout
 
@@ -52,13 +54,13 @@ bar app shows the board and notifies the human.
 - `src/server.ts` — HTTP: `/mcp`, `/api/*` (state, tasks, agents, setup, connect, install-mcp), SSE `/api/events`;
   `src/mcp.ts` — MCP tools `whoami send reply tasks inbox wait`
 - `src/connect.ts` — per-agent setup steps (MCP command or config entry, instructions), `installMcp` for Codex and
-  Antigravity; shared by `ahub connect` and the app
+  Antigravity; shared by `agentama connect` and the app
 - `src/discover.ts` — local, read-only probes for the setup window: installed apps, Codex threads (`state_*.sqlite`,
   fallback `session_index.jsonl`), Antigravity conversations (its local API)
-- `src/cli/index.ts` — `ahub` CLI; `templates/agent.md` — the instruction block every agent gets
+- `src/cli/index.ts` — `agentama` CLI (alias `tama`); `templates/agent.md` — the instruction block every agent gets
 - `app/` — SwiftUI menu bar app (`MenuBarExtra`, macOS 13+): board (queued / working / needs you / finished), task
   detail with reply and cancel, connect window (add agent from detected apps and conversations, connect
-  steps), native notifications from SSE. Starts `ahub serve --no-notify` if no hub answers; `app/build.sh` makes
+  steps), native notifications from SSE. Starts `agentama serve --no-notify` if nothing answers; `app/build.sh` makes
   `build/agentama.app` (ad-hoc signed). Dev flags: `--open board|connect`, `--task <id>`, `--add`.
   zh when the system prefers Chinese, en otherwise.
 - `test/` — unit tests with fake drivers; e2e over HTTP/MCP with simulated Codex rollout and CLI agents
@@ -67,7 +69,7 @@ bar app shows the board and notifies the human.
 
 ```bash
 npm install && npm run build && npm test
-npm link            # puts `ahub` on PATH
+npm link            # puts `agentama` and `tama` on PATH
 app/build.sh        # menu bar app → app/build/agentama.app
 ```
 
@@ -161,13 +163,16 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
    starts by hand and Antigravity restarting mid-turn. MCP verified live 2026-12-05: after one approval in the
    conversation, the agent called `whoami`, then `post` (no second prompt), and its reply landed in the thread.
 3. ~~Task model + menu bar app~~ — done 2026-12-06, run live the same day with real Codex Desktop and Antigravity
-   (Claude Code side via `ahub send/wait --agent claude`): task → answer back, `together`, and a hand-off
+   (Claude Code side via `agentama send/wait --agent claude`): task → answer back, `together`, and a hand-off
    codex → review → codex → claude all worked. The app's buttons were checked by screenshots, not by clicking.
    Open from that run: Codex approval waits are not detected (no rollout record for them), so no notification;
    after a hub restart `recovering` lets the next turn end (even one the user started) answer the old task.
-4. Claude Code desktop as a receiver: it can only pull (`wait`, or `ahub wait --agent X --forever` in the background).
+4. Claude Code desktop as a receiver: it can only pull (`wait`, or `agentama wait --agent X --forever` in the background).
    Find a way to deliver into an open Claude Code desktop conversation.
-5. Rename package/CLI from agent-hub/ahub to agentama (npm name `agent-hub` is taken); config file `agent-hub.yaml`.
+5. ~~Rename package/CLI from agent-hub/ahub to agentama~~ — done 2026-12-08: package `agentama`, CLI `agentama` + `tama`,
+   `~/.agentama/config.yaml` + `data.db` (project: `agentama.yaml` + `.agentama/data.db`); old `agent-hub.yaml` and
+   `.agent-hub/hub.db` are still read and moved over on start; env `AGENTAMA_URL`/`AGENTAMA_AGENT` (old `AGENT_HUB_URL`
+   still read by the CLI). User-facing text says agentama, not hub; code keeps the internal name `Hub`. Not on npm yet.
 6. Distribution: signed/notarized app that bundles or installs the hub.
 
 Known gap: a headless reviewer in a live test could not run `git show` despite `--allowedTools Bash(git:*)`;

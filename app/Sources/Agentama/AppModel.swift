@@ -86,7 +86,7 @@ final class AppModel: ObservableObject {
             } else {
                 let log = hubProcess.lastLog()
                 connection = .failed(
-                    t("agentama 后台没有启动成功。命令：", "The agentama hub did not start. Command: ") + hubProcess.command + (log.isEmpty ? "" : "\n\n" + log)
+                    t("agentama 后台没有启动成功。命令：", "agentama did not start. Command: ") + hubProcess.command + (log.isEmpty ? "" : "\n\n" + log)
                 )
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)

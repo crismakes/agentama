@@ -59,7 +59,7 @@ export const exec: DriverFactory = (ctx) => {
       ctx.log(`exec ${argv[0]} (${argv.length - 1} args)`);
       const p = spawn(argv[0], argv.slice(1), {
         cwd: cfg.cwd,
-        env: { ...process.env, AGENT_HUB_URL: ctx.hubUrl, AGENT_HUB_AGENT: ctx.agentId },
+        env: { ...process.env, AGENTAMA_URL: ctx.hubUrl, AGENTAMA_AGENT: ctx.agentId },
         stdio: ["pipe", "pipe", "pipe"],
       });
       child = p;

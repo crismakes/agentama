@@ -1,11 +1,12 @@
 {
-  "name": "agent-hub",
+  "name": "agentama",
   "version": "0.2.0",
   "description": "A bridge between coding agents in different apps (Claude Code, Codex, Antigravity, ...): they hand each other tasks, and answers come back to the conversation that asked.",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "ahub": "dist/cli/index.js"
+    "agentama": "dist/cli/index.js",
+    "tama": "dist/cli/index.js"
   },
   "files": [
     "dist",

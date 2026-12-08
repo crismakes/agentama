@@ -10,7 +10,7 @@ import type { DriverContext, DriverFactory, NewConversation, TurnResult } from "
  * - send: `agentapi send-message <conversation_id> <text>` — Antigravity's own agent-to-agent messaging. The
  *   conversation receives it as "Message from System" and starts a turn right away. (`--as-user` is reserved
  *   for Antigravity sidecars.) Antigravity's model distrusts unexplained system messages that ask for tool use,
- *   so the conversation must be told about agentama first (`ahub instructions <agent>`).
+ *   so the conversation must be told about agentama first (`agentama instructions <agent>`).
  * - completion: polls the running language server's Connect API (`GetAllCascadeTrajectories`): the
  *   conversation's status goes RUNNING → IDLE; `latestExecutorTerminationReason` / step status tell cancels apart.
  *   The final answer is the last non-empty planner response of the turn (`GetCascadeTrajectorySteps`).

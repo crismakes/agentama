@@ -1,5 +1,6 @@
 node_modules
 dist
 .agent-hub
+.agentama
 *.log
 CLAUDE.local.md

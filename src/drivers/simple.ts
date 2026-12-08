@@ -7,7 +7,7 @@ export const human: DriverFactory = () => ({
 });
 
 /**
- * The agent pulls its own messages with the `wait` / `inbox` tools (or `ahub wait`).
+ * The agent pulls its own messages with the `wait` / `inbox` tools (or `agentama wait`).
  * Use for a lead you talk to directly, or any harness with no way to inject a message.
  * If a wake-worthy message sits unread, the human is notified.
  */
@@ -18,7 +18,7 @@ export const pull: DriverFactory = () => ({
 
 /**
  * Universal fallback: copy the message to the clipboard and ask the human to paste it into the agent.
- * The agent's turn ends when it posts a reply (or `ahub done <agent>`).
+ * The agent's turn ends when it posts a reply (or `agentama done <agent>`).
  */
 export const manual: DriverFactory = (ctx) => ({
   capabilities: { pushes: true, detectsCompletion: false },

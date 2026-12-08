@@ -82,8 +82,8 @@ struct FailedView: View {
                 Text(message).font(.system(.callout, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             Text(
-                t("agentama 的后台需要 Node.js 22.13 以上，并且 `ahub` 在 PATH 里（在仓库里运行 npm link）。日志：",
-                  "The agentama hub needs Node.js 22.13+ and `ahub` on PATH (run npm link in the repo). Log: ")
+                t("agentama 的后台服务需要 Node.js 22.13 以上，并且 `agentama` 命令在 PATH 里（在仓库里运行 npm link）。日志：",
+                  "agentama needs Node.js 22.13+ and the `agentama` command on PATH (run npm link in the repo). Log: ")
                     + model.hubProcess.logFile.path
             )
             .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)

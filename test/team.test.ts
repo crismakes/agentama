@@ -32,7 +32,7 @@ const fileYaml = () => YAML.parse(readFileSync(file, "utf8"));
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "agentama-team-"));
-  file = join(dir, "agent-hub.yaml");
+  file = join(dir, "agentama.yaml");
   writeFileSync(file, "# my team — keep this comment\nport: 7420\nagents:\n  solo:\n    driver: manual\n    role: helper # inline note\n");
   const cfg = loadConfig(file);
   running = await startHub(cfg, { port: 0, os: silentOs, dbPath: ":memory:", drivers: { "codex-desktop": fakePush }, tickMs: 50 });
@@ -133,7 +133,7 @@ describe("team setup over the API", () => {
 describe("config file written by the app", () => {
   it("stays readable block YAML when the file started with `agents: {}`", async () => {
     const d = mkdtempSync(join(tmpdir(), "agentama-starter-"));
-    const f = join(d, "agent-hub.yaml");
+    const f = join(d, "agentama.yaml");
     writeFileSync(f, "# starter\nport: 7420\nagents: {}\n");
     const hub = await startHub(loadConfig(f), { port: 0, os: silentOs, dbPath: ":memory:" });
     try {

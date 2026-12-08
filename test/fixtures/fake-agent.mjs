@@ -3,8 +3,8 @@
 //          "silent" → just print output (the hub sends it back as the answer)
 //          "handoff" → hand the task on to argv[3], print output, end the turn
 const mode = process.argv[2] ?? "reply";
-const hub = process.env.AGENT_HUB_URL;
-const me = process.env.AGENT_HUB_AGENT;
+const hub = process.env.AGENTAMA_URL;
+const me = process.env.AGENTAMA_AGENT;
 let input = "";
 for await (const c of process.stdin) input += c;
 const task = [...input.matchAll(/Task #(\d+) from/g)].at(-1)?.[1];

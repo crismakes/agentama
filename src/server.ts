@@ -4,7 +4,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { homedir } from "node:os";
 import { isAbsolute, resolve as resolvePath } from "node:path";
 import YAML from "yaml";
-import { editConfigFile, HUMAN, type AgentConfig, type HubConfig } from "./config.js";
+import { dataFile, editConfigFile, HUMAN, type AgentConfig, type HubConfig } from "./config.js";
 import { allowCodexTools, codexConfigFile, connectGuide, installMcp, renderInstructions } from "./connect.js";
 import { detectApps, listAntigravityConversations, listCodexThreads } from "./discover.js";
 import { builtinDrivers } from "./drivers/index.js";
@@ -89,7 +89,7 @@ export interface RunningHub {
 export async function startHub(config: HubConfig, opts: StartOptions = {}): Promise<RunningHub> {
   const host = opts.host ?? "127.0.0.1";
   const port = opts.port ?? config.port;
-  const store = new Store(opts.dbPath ?? join(config.dataDir, "hub.db"));
+  const store = new Store(opts.dbPath ?? dataFile(config));
   const server = createServer();
   server.requestTimeout = 0; // wait() holds requests open
   server.headersTimeout = 60_000;
@@ -269,7 +269,7 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
       }
 
       if (path === "/" && req.method === "GET") {
-        return send(res, 200, { name: "agentama", hint: "This is the agentama hub. Use the agentama menu bar app, or the ahub CLI.", mcp: `${url}/mcp?agent=<id>` });
+        return send(res, 200, { name: "agentama", hint: "This is agentama. Use the agentama menu bar app, or the agentama CLI.", mcp: `${url}/mcp?agent=<id>` });
       }
 
       send(res, 404, { error: "not found" });

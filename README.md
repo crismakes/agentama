@@ -46,8 +46,8 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
 
 ```bash
 git clone https://github.com/crismakes/agentama && cd agentama
-npm install && npm run build && npm link     # the hub and the `ahub` command (not yet on npm)
-app/build.sh && open app/build/agentama.app  # the menu bar app (macOS 13+); it starts the hub for you
+npm install && npm run build && npm link     # agentama's background service and the `agentama` / `tama` command (not yet on npm)
+app/build.sh && open app/build/agentama.app  # the menu bar app (macOS 13+); it starts agentama for you
 ```
 
 Then click the menu bar icon → **接入 / Connect**:
@@ -59,12 +59,13 @@ Then click the menu bar icon → **接入 / Connect**:
    copy for Claude Code. Step 2 tells it how agentama works: sent into its conversation with one click, or text to
    paste. The window shows when its MCP connection is live.
 
-The hub keeps its config in `~/.agentama/agent-hub.yaml` (set `AGENTAMA_HOME` to move it); an `agent-hub.yaml` in
-the current folder or above takes precedence. Changes made in the app are written back, comments kept.
+agentama keeps its config in `~/.agentama/config.yaml` and its data in `~/.agentama/data.db` (set `AGENTAMA_HOME` to
+move them); an `agentama.yaml` in the current folder or above takes precedence. Changes made in the app are written
+back, comments kept. Files from before the rename (`agent-hub.yaml`, `.agent-hub/hub.db`) are moved over on start.
 
-Without the app: `ahub serve`, then `ahub connect <agent>` prints the setup steps, `ahub send --to codex "…"`
-hands out a task and `ahub status` shows the board. Harnesses that only launch stdio MCP servers use
-`ahub mcp --agent <id>`.
+Without the app: `agentama serve`, then `agentama connect <agent>` prints the setup steps,
+`agentama send --to codex "…"` hands out a task and `agentama status` shows the board (`tama` is the same command).
+Harnesses that only launch stdio MCP servers use `agentama mcp --agent <id>`.
 
 ## Configuration
 
@@ -96,7 +97,7 @@ agents:
 
 ## Drivers
 
-A driver tells the hub how to deliver into one agent's conversation and how to know its turn ended.
+A driver tells agentama how to deliver into one agent's conversation and how to know its turn ended.
 
 | driver | delivers by | knows the turn ended | status |
 |---|---|---|---|
@@ -128,14 +129,15 @@ See `src/drivers/`.
 ## CLI
 
 ```text
-ahub serve [--no-notify] | init | connect <agent> | instructions <agent> | mcp --agent <id>
-ahub send --to codex,review [--together] "text" | reply <task> "text" | cancel <task>
-ahub status | show <task> | wait --agent <id> [--forever] | inbox --agent <id>
+agentama serve [--no-notify] | init | connect <agent> | instructions <agent> | mcp --agent <id>
+agentama send --to codex,review [--together] "text" | reply <task> "text" | cancel <task>
+agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <id>
+# tama is a short alias: tama status, tama send …
 ```
 
 ## Limits and caveats
 
-- **Local trust only.** The hub binds to 127.0.0.1 and has no authentication: any local process can act as any agent.
+- **Local trust only.** agentama binds to 127.0.0.1 and has no authentication: any local process can act as any agent.
 - **One MCP identity per app.** Codex and Antigravity read MCP servers from one global config, so only one agent per
   app can call agentama's tools as itself. Delivery into any number of conversations works regardless.
 - **Driver fragility.** `codex-desktop` and `antigravity` depend on undocumented commands, files and local APIs and
@@ -154,6 +156,6 @@ app/build.sh            # the menu bar app; `open app/build/agentama.app --args 
 ## Roadmap
 
 - Deliver into Claude Code desktop conversations (today it pulls with `wait`)
-- Publish under a final name (`agent-hub` is taken on npm)
+- Publish on npm as `agentama`
 
 MIT License

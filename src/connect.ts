@@ -19,7 +19,7 @@ const DELIVERY_NOTES: Record<string, string> = {
 /** For agents the hub cannot deliver into: how answers reach them. */
 const WAIT_NOTE =
   "\n\nAnswers and tasks reach you through the `wait` tool (it blocks without using tokens) or `inbox`: after sending, call `wait`. " +
-  "In Claude Code you can instead run `ahub wait --agent {{agent}} --forever` as a background command; you are resumed when it exits.";
+  "In Claude Code you can instead run `agentama wait --agent {{agent}} --forever` as a background command; you are resumed when it exits.";
 
 /** Drivers that cannot deliver into the agent's conversation: it fetches with wait/inbox. */
 const PULLS = new Set(["pull"]);
@@ -87,7 +87,7 @@ export function connectGuide(cfg: HubConfig, agent: string, hubUrl: string): Con
   // writes the same file). It is global, so only one Antigravity agent per machine can have its own MCP identity.
   else if (app === "antigravity")
     mcp = { kind: "json", file: "~/.gemini/config/mcp_config.json", json: JSON.stringify({ mcpServers: { agentama: { url: mcpUrl } } }, null, 2), verified: true, installable: true };
-  else mcp = { kind: "generic", stdio: `ahub mcp --agent ${agent}` };
+  else mcp = { kind: "generic", stdio: `agentama mcp --agent ${agent}` };
 
   const text = renderInstructions(cfg, agent);
   let instructions: ConnectGuide["instructions"];

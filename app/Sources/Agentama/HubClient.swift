@@ -125,16 +125,16 @@ final class HubClient {
     }
 }
 
-/// Starts `ahub serve` when no hub is running, and stops it when the app quits.
+/// Starts `agentama serve` when agentama is not running, and stops it when the app quits.
 final class HubProcess {
     private var process: Process?
-    let logFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/agentama-hub.log")
+    let logFile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/agentama.log")
 
-    /// The command line, in this order: user default `hubCommand`, the build's `AgentamaHubCommand`, `ahub serve`.
+    /// The command line, in this order: user default `hubCommand`, the build's `AgentamaHubCommand`, `agentama serve`.
     var command: String {
         UserDefaults.standard.string(forKey: "hubCommand")
             ?? Bundle.main.object(forInfoDictionaryKey: "AgentamaHubCommand") as? String
-            ?? "ahub serve --no-notify"
+            ?? "agentama serve --no-notify"
     }
 
     var isRunning: Bool { process?.isRunning ?? false }
@@ -144,7 +144,7 @@ final class HubProcess {
         FileManager.default.createFile(atPath: logFile.path, contents: nil)
         let log = try FileHandle(forWritingTo: logFile)
         let p = Process()
-        // A login shell, so PATH has node and ahub as in the user's terminal.
+        // A login shell, so PATH has node and agentama as in the user's terminal.
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
         p.arguments = ["-lc", "exec \(command)"]
         p.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
