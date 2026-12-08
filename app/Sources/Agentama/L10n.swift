@@ -24,7 +24,6 @@ enum Labels {
         case "idle": return t("空闲", "idle")
         case "busy": return t("工作中", "working")
         case "listening": return t("等待中", "listening")
-        case "away": return t("未在线", "away")
         default: return s
         }
     }

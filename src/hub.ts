@@ -10,7 +10,7 @@ import { FINISHED, type Store, type Task } from "./store.js";
 /** Name used for things the hub itself does. Reserved. */
 export const SYSTEM = "hub";
 
-export type AgentStatus = "idle" | "busy" | "listening" | "away";
+export type AgentStatus = "idle" | "busy" | "listening";
 
 interface Waiter {
   resolve: (text: string | null) => void;
@@ -141,7 +141,6 @@ export class Hub extends EventEmitter {
       copy: (t) => this.opts.os.copy(t),
       log: (m) => this.log(`[${id}] ${m}`),
     });
-    if (!rt.driver.capabilities.pushes && cfg.driver !== "human") rt.status = "away";
     return rt;
   }
 
@@ -561,7 +560,7 @@ export class Hub extends EventEmitter {
         const { text } = this.takeInbox(rt.id);
         if (!text) continue;
         rt.waiters.delete(waiter);
-        if (!rt.waiters.size && !rt.driver.capabilities.pushes) rt.status = "away";
+        if (!rt.waiters.size && !rt.driver.capabilities.pushes) rt.status = "idle";
         waiter.resolve(text);
         this.emitAgent(rt);
         continue;
@@ -693,7 +692,7 @@ export class Hub extends EventEmitter {
   }
 
   private setIdle(rt: AgentRuntime) {
-    rt.status = rt.driver.capabilities.pushes || rt.config.driver === "human" ? "idle" : rt.waiters.size ? "listening" : "away";
+    rt.status = !rt.driver.capabilities.pushes && rt.waiters.size ? "listening" : "idle";
     rt.busySince = null;
     rt.hubTurn = false;
     rt.recovering = false;
@@ -748,7 +747,7 @@ export class Hub extends EventEmitter {
         signal?.removeEventListener("abort", giveUp);
         // Only if still registered: a waiter that already received something must not be cancelled.
         if (!rt.waiters.delete(waiter)) return;
-        if (!rt.waiters.size && rt.status === "listening") rt.status = "away";
+        if (!rt.waiters.size && rt.status === "listening") rt.status = "idle";
         this.emitAgent(rt);
         resolve(null);
       };
@@ -762,7 +761,7 @@ export class Hub extends EventEmitter {
       const timer = setTimeout(giveUp, timeoutMs);
       signal?.addEventListener("abort", giveUp);
       rt.waiters.add(waiter);
-      if (rt.status === "away") rt.status = "listening";
+      if (!rt.driver.capabilities.pushes && rt.status === "idle") rt.status = "listening";
       this.emitAgent(rt);
     });
   }
