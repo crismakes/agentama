@@ -10,7 +10,11 @@ you copy-pasting between windows. A menu bar app shows who is working on what, a
 It does **not** run models, host sessions, or replace any app. It keeps the tasks and knows how to deliver into
 each app's conversation.
 
-![board](docs/board.png)
+<p>
+  <img src="docs/panel.png" alt="The menu bar panel" width="300">
+  &nbsp;
+  <img src="docs/board.png" alt="The board window" width="560">
+</p>
 
 ## How it works
 
@@ -32,9 +36,8 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
   conversation, so the agent can tell them from the user typing.
 - **One task per turn.** An agent that is busy gets the next task when its turn ends.
 - **A new conversation per task** (Codex, Antigravity). Each new task opens a fresh conversation, so contexts stay
-  small. It works in the folder of the agent's current conversation; pass `folder` (or pick one in the app) for
-  another project. Follow-ups and fixes go on in the same conversation: send to its conversation id, and a task
-  handed back within the same chain (codex → review → codex) lands there by itself. An agent finishes what is open
+  small. It works in the folder of the agent's current conversation; pass `folder` for another project. Follow-ups and fixes go on in the same conversation: send to its conversation id, and a task
+  handed back within the same chain (codex → antigravity → codex) lands there by itself. An agent finishes what is open
   in one conversation before it starts the next. `new_conversations: false` keeps an agent in its one session.
 - **Guards.** A chain of hand-offs is limited in depth (`max_task_depth`), agents busy too long and tool approvals
   waiting in an app raise a notification, and a task can be canceled from the board.
@@ -50,8 +53,8 @@ npm install && npm run build && npm link     # agentama's background service and
 app/build.sh && open app/build/agentama.app  # the menu bar app (macOS 13+); it starts agentama for you
 ```
 
-Then click the menu bar icon → **接入 / Connect** → **一键接入 / Connect apps**. agentama lists the apps it found
-(Claude Code, Codex, Antigravity); **Connect** (or **Connect all**) does the whole setup for each:
+Then click the menu bar icon → **Settings…** → **Apps**. agentama lists the apps it found (Claude Code, Codex,
+Antigravity); **Connect** (or **Connect All**) does the whole setup for each:
 
 1. adds the agent (`claude`, `codex`, `antigravity`);
 2. gives the app agentama's MCP tools for every conversation (`claude mcp add --scope user`, `codex mcp add`,
@@ -60,20 +63,32 @@ Then click the menu bar icon → **接入 / Connect** → **一键接入 / Conne
    `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and an `agentama` plugin in `~/.gemini/config/plugins/` for
    Antigravity. Your own content in those files is left alone.
 
+<img src="docs/settings.png" alt="Settings: connect apps" width="420">
+
 Left for you, because the apps only pick things up at certain moments: new Claude Code sessions get it (open ones do
 not); quit and reopen Codex once; Antigravity asks once per conversation before its first agentama call.
-**Disconnect** removes exactly what agentama wrote. Other apps (or Claude Code run headless) are added by hand under
-**手动添加 / Add agent by hand**.
+**Disconnect…** removes exactly what agentama wrote. Other apps (or Claude Code run headless) are added under
+**Add by Hand…**.
 
-agentama keeps its config in `~/.agentama/config.yaml` and its data in `~/.agentama/data.db` (set `AGENTAMA_HOME` to
-move them); an `agentama.yaml` in the current folder or above takes precedence. Changes made in the app are written
-back, comments kept. Files from before the rename (`agent-hub.yaml`, `.agent-hub/hub.db`) are moved over on start.
+Then just talk to one of them, for example in Claude Code: *"use tama to send this to codex: fix the blank login
+page"*. The task opens a new Codex conversation, and Codex's answer comes back to your Claude Code conversation.
 
-Without the app: `agentama serve`, then `agentama connect <agent>` prints the setup steps,
-`agentama send --to codex "…"` hands out a task and `agentama status` shows the board (`tama` is the same command).
-Harnesses that only launch stdio MCP servers use `agentama mcp --agent <id>`.
+## The menu bar app
+
+- **The panel** (click the icon): the agents with a status dot, what needs you, what is in progress and the last
+  few finished tasks. Click a task to open it on the board.
+- **The board** (Open Board): filters (Needs You, In Progress, Finished, All) and agents on the left, the tasks in
+  the middle, the task on the right: who sent it from which conversation, the answer, the tasks it handed on.
+  Answer questions agents asked you, cancel a task, or open the agent's conversation in its app.
+- **Settings…**: connect and disconnect apps (Apps), and where agentama's service, config and log are (General).
+- Notifications when an agent asks you something, when an app waits for your approval, and when an agent seems stuck.
 
 ## Configuration
+
+agentama keeps its config in `~/.agentama/config.yaml` and its data in `~/.agentama/data.db` (set `AGENTAMA_HOME` to
+move them); an `agentama.yaml` in the current folder or above takes precedence. Settings changed in the app are
+written back, comments kept; you rarely need to open the file. Files from before the rename (`agent-hub.yaml`,
+`.agent-hub/hub.db`) are moved over on start.
 
 ```yaml
 port: 7420
@@ -85,7 +100,7 @@ agents:
   codex:
     driver: codex-desktop   # EXPERIMENTAL
     session: <codex thread id>
-  review:
+  antigravity:
     driver: antigravity     # EXPERIMENTAL
     session: <antigravity conversation id>
   tests:
@@ -108,7 +123,7 @@ A driver tells agentama how to deliver into one agent's conversation and how to 
 | `pull` | the agent calls `wait` / `inbox` itself | — | stable. For Claude Code desktop, or any app nothing can deliver into |
 | `exec` | runs a command per turn (`preset: claude-code`, or any `command:`) | process exit | stable; tested with real Claude Code |
 | `codex-desktop` | `codex queue --thread <id> --resume --message …` into an open Codex Desktop thread | `task_complete` / `turn_aborted` in `~/.codex/sessions/**/rollout-*-<id>.jsonl` | **experimental**: relies on Codex internals; verified with real Codex Desktop (codex-cli 0.173). The thread must be open in Codex Desktop: a queued message waits until it is, and you get a notification after `pickup_timeout_ms` (20 s) |
-| `antigravity` | `agentapi send-message <conversation id> …` into an Antigravity conversation (arrives as "Message from System") | conversation status RUNNING → IDLE via the running Antigravity's local API; final answer from the turn's last response | **experimental**: relies on Antigravity internals; verified with Antigravity 2.38. The conversation must get its instructions first, or the model refuses system messages that ask for tool use. MCP: the desktop app reads `~/.gemini/config/mcp_config.json`; the first tool call needs your approval in the conversation |
+| `antigravity` | `agentapi send-message <conversation id> …` into an Antigravity conversation (arrives as "Message from System") | conversation status RUNNING → IDLE via the running Antigravity's local API; final answer from the turn's last response | **experimental**: relies on Antigravity internals; verified with Antigravity 2.38. It needs agentama's instructions (the `agentama` plugin's rules, written by Connect), or the model refuses system messages that ask for tool use. MCP: the desktop app reads `~/.gemini/config/mcp_config.json`; the first tool call needs your approval in the conversation |
 | `manual` | copies the task to the clipboard and notifies you to paste it | the agent answers with `reply` | universal fallback |
 | `human` | notification; you answer on the board | — | built in |
 
@@ -132,9 +147,13 @@ See `src/drivers/`.
 
 ## CLI
 
+Without the app: `agentama serve`, then `agentama connect <agent>` prints the setup steps,
+`agentama send --to codex "…"` hands out a task and `agentama status` shows the board (`tama` is the same command).
+Harnesses that only launch stdio MCP servers use `agentama mcp --agent <id>`.
+
 ```text
 agentama serve [--no-notify] | init | connect <agent> | instructions <agent> | mcp --agent <id>
-agentama send --to codex,review [--together] "text" | reply <task> "text" | cancel <task>
+agentama send --to codex,antigravity [--together] [--folder <path>] "text" | reply <task> "text" | cancel <task>
 agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <id>
 # tama is a short alias: tama status, tama send …
 ```
@@ -154,7 +173,9 @@ agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <i
 ```bash
 npm run build
 npm test                # unit tests + end-to-end over HTTP/MCP with a simulated Codex and CLI agents
-app/build.sh            # the menu bar app; `open app/build/agentama.app --args --open board` opens the board window
+app/build.sh            # the menu bar app
+open app/build/agentama.app --args --open board     # or settings, or panel (the menu bar panel in a window)
+open -n app/build/agentama.app --args -hubURL http://127.0.0.1:7499 -language en   # a second copy against another instance
 ```
 
 ## Roadmap
