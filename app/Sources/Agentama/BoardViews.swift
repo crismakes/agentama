@@ -41,6 +41,7 @@ struct PanelView: View {
                 .padding(.horizontal, 12).padding(.vertical, 6)
             }
         }
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { Task { await model.refresh() } }
     }
 
@@ -135,13 +136,12 @@ struct AgentStrip: View {
                     HStack(spacing: 6) {
                         Circle().fill(a.attention != nil ? .orange : statusColor(a.status)).frame(width: 8, height: 8)
                         Text(a.id).fontWeight(.medium)
-                        Text(Labels.app(a.app)).foregroundStyle(.secondary)
                         Text(a.attention != nil ? t("等你处理", "needs you") : Labels.status(a.status)).foregroundStyle(.secondary)
                     }
                     .font(.callout)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
-                    .help(a.session.map { t("对话 ", "Conversation ") + $0 } ?? "")
+                    .help(Labels.app(a.app) + (a.session.map { " · " + $0 } ?? ""))
                     .onTapGesture { model.openConversation(agent: a.id, session: nil) }
                 }
             }
@@ -156,46 +156,44 @@ struct BoardView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Column(title: t("排队中", "Queued"), count: model.queued.count) {
-                ForEach(model.queued) { TaskCard(task: $0) }
+        let active = model.queued + model.working
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 8) {
+                if model.needsYou > 0 {
+                    SectionTitle(title: t("等你处理", "Needs you"), count: model.needsYou, accent: .orange)
+                    ForEach(model.waitingApps) { AttentionCard(agent: $0) }
+                    ForEach(model.forYou) { TaskCard(task: $0) }
+                }
+                SectionTitle(title: t("进行中", "In progress"), count: active.count)
+                if active.isEmpty {
+                    Text(model.finished.isEmpty
+                         ? t("还没有任务。在任一 agent 的对话里说「用 tama 发给 codex …」，任务就会出现在这里。",
+                             "No tasks yet. Tell any agent \"use tama to send … to codex\" and the task shows up here.")
+                         : t("没有进行中的任务。", "Nothing in progress."))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 4)
+                }
+                ForEach(active) { TaskCard(task: $0) }
+                if !model.finished.isEmpty {
+                    SectionTitle(title: t("已完成", "Finished"), count: model.finished.count).padding(.top, 6)
+                    ForEach(model.finished) { TaskCard(task: $0) }
+                }
             }
-            Column(title: t("进行中", "Working"), count: model.working.count) {
-                ForEach(model.working) { TaskCard(task: $0) }
-            }
-            Column(title: t("等你处理", "Needs you"), count: model.needsYou, accent: model.needsYou > 0 ? .orange : nil) {
-                ForEach(model.waitingApps) { AttentionCard(agent: $0) }
-                ForEach(model.forYou) { TaskCard(task: $0) }
-            }
-            Column(title: t("已完成", "Finished"), count: model.finished.count) {
-                ForEach(model.finished) { TaskCard(task: $0) }
-            }
+            .padding(12)
         }
-        .padding(12)
-        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 
-struct Column<Content: View>: View {
+struct SectionTitle: View {
     let title: String
     let count: Int
     var accent: Color? = nil
-    @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(title).font(.subheadline).fontWeight(.semibold).foregroundStyle(accent ?? .primary)
-                Text("\(count)").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-            }
-            ScrollView {
-                VStack(spacing: 8) { content() }
-            }
+        HStack(spacing: 6) {
+            Text(title).font(.subheadline).fontWeight(.semibold).foregroundStyle(accent ?? .primary)
+            Text("\(count)").font(.caption).foregroundStyle(.secondary)
         }
-        .padding(8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.035)))
     }
 }
 
@@ -222,7 +220,7 @@ struct TaskCard: View {
                 if task.batch != nil { Image(systemName: "square.stack").font(.caption2).foregroundStyle(.secondary).help(t("一起派出的任务", "Sent together")) }
                 if task.parent != nil { Image(systemName: "arrow.turn.down.right").font(.caption2).foregroundStyle(.secondary).help(t("子任务 #", "Sub-task of #") + "\(task.parent!)") }
             }
-            Text(task.text).font(.callout).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+            Text(task.text).font(.callout).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             HStack {
                 Text(Labels.status(of: task)).font(.caption2).foregroundStyle(tint)
                 Spacer()

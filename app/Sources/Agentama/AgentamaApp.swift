@@ -22,7 +22,7 @@ struct AgentamaApp: App {
         MenuBarExtra {
             PanelView()
                 .environmentObject(model)
-                .frame(width: 820, height: 540)
+                .frame(width: 460, height: 560)
         } label: {
             MenuBarLabel()
                 .environmentObject(model)
@@ -36,16 +36,16 @@ struct AgentamaApp: App {
         Window(t("agentama 看板", "agentama board"), id: "board") {
             PanelView()
                 .environmentObject(model)
-                .frame(minWidth: 820, minHeight: 540)
+                .frame(minWidth: 460, minHeight: 480)
         }
-        .defaultSize(width: 980, height: 640)
+        .defaultSize(width: 520, height: 680)
 
-        Window(t("接入 agent", "Connect agents"), id: "connect") {
+        Window(t("接入应用", "Connect apps"), id: "connect") {
             ConnectView()
                 .environmentObject(model)
-                .frame(minWidth: 760, minHeight: 520)
+                .frame(minWidth: 480, minHeight: 420)
         }
-        .defaultSize(width: 860, height: 600)
+        .defaultSize(width: 540, height: 520)
     }
 }
 

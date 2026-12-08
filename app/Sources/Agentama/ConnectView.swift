@@ -1,74 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Add agents (pick an app and one of its conversations) and connect them: MCP tools + instructions.
+/// The connect window: one page with the apps agentama found, each connected with one click.
 struct ConnectView: View {
-    @EnvironmentObject var model: AppModel
-    @State private var selection: String?
-    @State private var adding = false
-    @State private var onboarding = false
-
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                List(selection: $selection) {
-                    ForEach(model.agents) { a in
-                        HStack {
-                            Circle().fill(statusColor(a.status)).frame(width: 8, height: 8)
-                            VStack(alignment: .leading) {
-                                Text(a.id).fontWeight(.medium)
-                                Text(Labels.app(a.app)).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if a.mcpSeenAt == nil && a.driver != "exec" {
-                                Image(systemName: "exclamationmark.circle").foregroundStyle(.orange).help(t("还没接好", "Not connected yet"))
-                            }
-                        }
-                        .tag(a.id)
-                    }
-                }
-                .onChange(of: selection) { s in if s != nil { adding = false; onboarding = false } }
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    Button {
-                        selection = nil
-                        adding = false
-                        onboarding = true
-                    } label: { Label(t("一键接入", "Connect apps"), systemImage: "bolt") }
-                    Button {
-                        selection = nil
-                        onboarding = false
-                        adding = true
-                    } label: { Label(t("手动添加 agent", "Add agent by hand"), systemImage: "plus") }
-                }
-                .buttonStyle(.borderless)
-                .padding(10)
-            }
-            .frame(width: 220)
-            Divider()
-            Group {
-                if onboarding || (model.agents.isEmpty && !adding) {
-                    OnboardView()
-                } else if adding {
-                    AddAgentView { id in
-                        adding = false
-                        selection = id
-                    }
-                } else if let id = selection, let a = model.agent(id) {
-                    AgentConnectView(agent: a).id(a.id)
-                } else {
-                    Text(t("选一个 agent，或者添加一个。", "Pick an agent, or add one.")).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .onAppear {
-            if CommandLine.arguments.contains("--add") { adding = true } // handy while developing
-            else if model.agents.isEmpty || CommandLine.arguments.contains("--onboard") { onboarding = true }
-            else if selection == nil { selection = model.agents.first?.id }
-        }
-    }
+    var body: some View { OnboardView() }
 }
 
 // ───────────────────────── add
