@@ -35,6 +35,9 @@ struct TaskInfo: Codable, Identifiable, Equatable {
     let deliveredAt: Double?
     let finishedAt: Double?
     var archivedAt: Double? = nil
+    /// Where each side works (folder, project, branch), when agentama could tell.
+    var fromPlace: Place? = nil
+    var toPlace: Place? = nil
 
     var isOpen: Bool { status == "queued" || status == "working" }
     var created: Date { Date(timeIntervalSince1970: createdAt / 1000) }
@@ -43,6 +46,19 @@ struct TaskInfo: Codable, Identifiable, Equatable {
 }
 
 struct TasksResponse: Codable { let tasks: [TaskInfo] }
+
+/// A folder an agent works in, and the git project and branch it belongs to.
+struct Place: Codable, Equatable {
+    let folder: String
+    let project: String
+    let branch: String?
+
+    /// "seven · agent_auto_screenshot"; the branch is left out when it is the usual main one.
+    var label: String {
+        guard let branch, !["main", "master"].contains(branch) else { return project }
+        return "\(project) · \(branch)"
+    }
+}
 
 struct HubState: Codable {
     var agents: [AgentInfo]

@@ -319,8 +319,8 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
 
       // ── tasks
       if (path === "/api/tasks" && req.method === "GET") {
-        if (u.searchParams.get("archived")) return send(res, 200, { tasks: hub.store.archivedTasks(Number(u.searchParams.get("limit") ?? 200)) });
-        return send(res, 200, { tasks: hub.store.listTasks(Number(u.searchParams.get("recent") ?? 100)) });
+        const list = u.searchParams.get("archived") ? hub.store.archivedTasks(Number(u.searchParams.get("limit") ?? 200)) : hub.store.listTasks(Number(u.searchParams.get("recent") ?? 100));
+        return send(res, 200, { tasks: list.map((t) => hub.taskView(t)) });
       }
       // Archive finished tasks: { ids: [...] }, or all finished ones without ids.
       if (path === "/api/tasks/archive" && req.method === "POST") {
@@ -338,7 +338,7 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
         const id = Number(taskMatch[1]);
         if (!taskMatch[2] && req.method === "GET") {
           const t = hub.store.task(id);
-          return t ? send(res, 200, { task: t, children: hub.store.children(id) }) : send(res, 404, { error: `unknown task #${id}` });
+          return t ? send(res, 200, { task: hub.taskView(t), children: hub.store.children(id).map((c) => hub.taskView(c)) }) : send(res, 404, { error: `unknown task #${id}` });
         }
         if (taskMatch[2] === "reply" && req.method === "POST") {
           const b = (await readBody(req)) ?? {};

@@ -63,12 +63,17 @@ struct BoardWindow: View {
                 ForEach(model.agents) { a in
                     HStack(spacing: 7) {
                         Circle().fill(a.attention != nil ? .orange : statusColor(a.status)).frame(width: 7, height: 7)
-                        Text(a.id)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(a.id)
+                            if a.status == "busy", let p = model.place(of: a.id) {
+                                Text(p.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
                         Spacer()
                         Text(a.attention != nil ? t("等你", "needs you") : Labels.status(a.status)).font(.caption).foregroundStyle(.secondary)
                     }
                     .tag(BoardFilter.agent(a.id))
-                    .help(Labels.app(a.app))
+                    .help(Labels.app(a.app) + (model.place(of: a.id).map { "\n" + $0.folder } ?? ""))
                 }
             }
         }
@@ -192,6 +197,11 @@ struct TaskRow: View {
                     Text("#\(task.id)").monospacedDigit()
                     Text("·")
                     Text("\(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent))")
+                    if let p = task.toPlace ?? task.fromPlace {
+                        Text("·")
+                        Label(p.project, systemImage: "folder").labelStyle(.titleAndIcon).lineLimit(1)
+                            .help(p.label + "\n" + p.folder)
+                    }
                     Spacer(minLength: 4)
                     Text(Labels.ago(task.finished ?? task.created))
                 }
@@ -250,8 +260,8 @@ struct TaskDetailView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    party(t("来自", "From"), task.fromAgent, task.fromSession)
-                    party(t("交给", "To"), task.toAgent, task.toSession)
+                    party(t("来自", "From"), task.fromAgent, task.fromSession, task.fromPlace)
+                    party(t("交给", "To"), task.toAgent, task.toSession, task.toPlace)
                     if let p = task.parent {
                         Button(t("属于任务 #\(p)", "Part of task #\(p)")) { model.selectedTask = p }.buttonStyle(.link)
                     }
@@ -289,7 +299,24 @@ struct TaskDetailView: View {
         }
     }
 
-    private func party(_ label: String, _ agent: String, _ session: String?) -> some View {
+    private func party(_ label: String, _ agent: String, _ session: String?, _ place: Place?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            partyLine(label, agent, session)
+            if let place {
+                HStack(spacing: 6) {
+                    Color.clear.frame(width: 40, height: 1)
+                    Label(place.label, systemImage: "folder").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        .help(place.folder)
+                    Button(t("在 Finder 中显示", "Show in Finder")) {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: place.folder)])
+                    }
+                    .buttonStyle(.link)
+                }
+            }
+        }
+    }
+
+    private func partyLine(_ label: String, _ agent: String, _ session: String?) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(label).foregroundStyle(.secondary).frame(width: 40, alignment: .leading)
             Text(Labels.name(agent)).fontWeight(.medium)

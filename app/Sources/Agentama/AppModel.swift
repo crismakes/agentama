@@ -49,6 +49,10 @@ final class AppModel: ObservableObject {
     /// Agents whose app waits for the human (e.g. a tool approval).
     var waitingApps: [AgentInfo] { agents.filter { $0.attention != nil } }
     var finished: [TaskInfo] { Array(state.tasks.filter { !$0.isOpen }.sorted { ($0.finishedAt ?? 0) > ($1.finishedAt ?? 0) }.prefix(30)) }
+    /// Where an agent works right now: the project of its newest task in progress.
+    func place(of agentId: String) -> Place? {
+        state.tasks.filter { $0.toAgent == agentId && $0.status == "working" }.max { $0.id < $1.id }?.toPlace
+    }
     func children(of id: Int) -> [TaskInfo] { state.tasks.filter { $0.parent == id }.sorted { $0.id < $1.id } }
 
     var needsYou: Int { forYou.count + waitingApps.count }

@@ -52,6 +52,12 @@ bar app shows the board and notifies the human.
 - **Archive, not delete (decided 2026-12-09).** Finished tasks can be archived (`archived_at`; board, panel's Clear
   All, `agentama archive`): gone from the board and the panel, still in the database, so `tasks(id)` and parent/child
   links keep working and unseen results are still delivered. Open tasks must be canceled first.
+- **Each task records where both sides work (decided 2026-12-09):** `from_folder` at send, `to_folder` once
+  delivered; the app shows the git project and branch (`src/places.ts`, cached a minute). Codex: the thread's `cwd`;
+  Antigravity: the conversation's workspace, else the folder agentama opened it in, else what earlier tasks there saw;
+  Claude Code (pull, cannot say which session calls): the `cwd` of the most recently written transcript in
+  `~/.claude/projects`, a guess that is wrong when two sessions write at once. Old tasks are filled in on start from
+  their conversations only.
 
 ## Layout
 

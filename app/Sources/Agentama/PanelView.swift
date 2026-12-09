@@ -57,7 +57,8 @@ struct AgentDots: View {
                     Circle().fill(a.attention != nil ? .orange : statusColor(a.status)).frame(width: 7, height: 7)
                     Text(a.id).font(.callout)
                 }
-                .help("\(Labels.app(a.app)) · " + (a.attention != nil ? t("等你处理", "needs you") : Labels.status(a.status)))
+                .help("\(Labels.app(a.app)) · " + (a.attention != nil ? t("等你处理", "needs you") : Labels.status(a.status))
+                      + (a.status == "busy" ? (model.place(of: a.id).map { " · " + $0.project } ?? "") : ""))
             }
             Spacer(minLength: 0)
         }
@@ -98,7 +99,9 @@ struct PanelTasks: View {
     private func taskRow(_ task: TaskInfo) -> some View {
         let look = TaskLook(task)
         return PanelRow(symbol: look.symbol, tint: look.tint, title: firstLine(task.text),
-                        subtitle: "\(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent)) · \(Labels.ago(task.finished ?? task.created))") {
+                        subtitle: "\(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent))"
+                            + ((task.toPlace ?? task.fromPlace).map { " · " + $0.project } ?? "")
+                            + " · \(Labels.ago(task.finished ?? task.created))") {
             NSApp.keyWindow?.close()
             model.show(task: task.id)
         }

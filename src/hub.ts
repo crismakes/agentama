@@ -5,6 +5,7 @@ import { isAbsolute } from "node:path";
 import { HUMAN, type AgentConfig, type HubConfig } from "./config.js";
 import type { Driver, DriverFactory, TurnResult } from "./drivers/types.js";
 import type { OsAdapter } from "./os.js";
+import { placeOf, recentClaudeCodeFolder } from "./places.js";
 import { FINISHED, type Store, type Task } from "./store.js";
 
 /** Name used for things the hub itself does. Reserved. */
@@ -67,6 +68,8 @@ export interface HubOptions {
   maxItemChars?: number;
   /** The instruction block a new conversation of this agent starts with. */
   intro?: (agentId: string) => string;
+  /** The folder a pull agent's calling conversation works in (default: Claude Code's most recent session). */
+  pullFolder?: (agentId: string, app: string) => string | undefined;
 }
 
 export class HubError extends Error {}
@@ -126,6 +129,7 @@ export class Hub extends EventEmitter {
         if (rt.opening != null) {
           this.store.setTaskSession(rt.opening, s);
           this.emitTask(this.store.task(rt.opening)!);
+          this.fillFolders(rt.opening);
           rt.opening = null;
         }
         this.emitAgent(rt);
@@ -221,6 +225,8 @@ export class Hub extends EventEmitter {
   start(tickMs = 5000) {
     this.started = true;
     this.recoverInterruptedTasks();
+    // Tasks from before folders were recorded: what their conversations say (no guessing for pull agents).
+    for (const t of this.store.listTasks()) if (!t.from_folder || !t.to_folder) this.fillFolders(t.id, true);
     for (const rt of this.agents.values()) rt.driver.start?.();
     this.timer = setInterval(() => this.tick(), tickMs);
     this.timer.unref?.();
@@ -420,7 +426,10 @@ export class Hub extends EventEmitter {
         }),
       );
     });
-    for (const t of tasks) this.emitTask(t);
+    for (const t of tasks) {
+      this.emitTask(t);
+      this.fillFolders(t.id);
+    }
     this.scheduleDispatch();
     return tasks;
   }
@@ -517,7 +526,10 @@ export class Hub extends EventEmitter {
       for (const group of results) for (const t of group) this.store.markResultSeen(t.id);
       for (const t of tasks) this.store.markDelivered(t.id, now);
     });
-    for (const t of tasks) this.emitTask(this.store.task(t.id)!);
+    for (const t of tasks) {
+      this.emitTask(this.store.task(t.id)!);
+      this.fillFolders(t.id);
+    }
     if (rt) {
       rt.pendingSince = null;
       rt.pendingNotified = false;
@@ -664,6 +676,10 @@ export class Hub extends EventEmitter {
       let folder = task.folder ?? undefined;
       if (!folder && cur) folder = await rt.driver.folderOf?.(cur).catch(() => undefined);
       folder ??= rt.config.cwd;
+      if (folder) {
+        this.store.setFolders(task.id, null, folder);
+        this.emitTask(this.store.task(task.id)!);
+      }
       this.log(`deliver to ${rt.id} via ${rt.config.driver} (task #${task.id}) in a new conversation${folder ? ` in ${folder}` : ""}`);
       await rt.driver.openConversation!({
         text,
@@ -821,7 +837,39 @@ export class Hub extends EventEmitter {
   }
 
   private emitTask(t: Task) {
-    this.emit("event", { type: "task", task: t });
+    this.emit("event", { type: "task", task: this.taskView(t) });
+  }
+
+  /** A task as the app shows it: with the project and branch each side works in. */
+  taskView(t: Task) {
+    return { ...t, from_place: placeOf(t.from_folder), to_place: placeOf(t.to_folder) };
+  }
+
+  /** Find out where the sender works, and — once delivered — where the assignee does. Best effort, in the background. */
+  private fillFolders(id: number, sessionsOnly = false) {
+    void (async () => {
+      const t = this.store.task(id);
+      if (!t) return;
+      const from = t.from_folder ?? (await this.folderOf(t.from_agent, t.from_session, sessionsOnly));
+      const delivered = t.delivered_at != null || t.to_session != null;
+      const to = t.to_folder ?? (delivered ? await this.folderOf(t.to_agent, t.to_session, sessionsOnly) : null);
+      if ((from ?? null) === t.from_folder && (to ?? null) === t.to_folder) return;
+      this.store.setFolders(id, from ?? null, to ?? null);
+      this.emitTask(this.store.task(id)!);
+    })().catch((err: Error) => this.log(`folder of task #${id}: ${err.message}`));
+  }
+
+  /** The folder an agent's conversation works in: the app's record, what earlier tasks saw, or (pull agents) the calling session. */
+  private async folderOf(agentId: string, session: string | null, sessionsOnly = false): Promise<string | null> {
+    const rt = this.agents.get(agentId);
+    if (!rt || agentId === HUMAN) return null;
+    if (session) {
+      const f = (await rt.driver.folderOf?.(session).catch(() => undefined)) ?? this.store.folderOfSession(session);
+      if (f) return f;
+    }
+    if (rt.driver.capabilities.pushes || sessionsOnly) return null;
+    const pull = this.opts.pullFolder ?? ((_id: string, app: string) => (app === "claude-code" ? recentClaudeCodeFolder() : undefined));
+    return pull(agentId, appOf(rt.config)) ?? null;
   }
 
   agentView(rt: AgentRuntime) {
@@ -844,7 +892,7 @@ export class Hub extends EventEmitter {
   snapshot() {
     return {
       agents: [...this.agents.values()].map((rt) => this.agentView(rt)),
-      tasks: this.store.listTasks(),
+      tasks: this.store.listTasks().map((t) => this.taskView(t)),
     };
   }
 

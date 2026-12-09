@@ -78,7 +78,8 @@ page"*. The task opens a new Codex conversation, and Codex's answer comes back t
 - **The panel** (click the icon): the agents with a status dot, what needs you, what is in progress and the last
   few finished tasks (Clear All moves them to Archived). Click a task to open it on the board.
 - **The board** (Open Board): filters (Needs You, In Progress, Finished, All, Archived) and agents on the left, the
-  tasks in the middle, the task on the right: who sent it from which conversation, the answer, the tasks it handed on.
+  tasks in the middle, the task on the right: who sent it from which conversation and project (git repository and
+  branch of the folder each side works in), the answer, the tasks it handed on.
   Answer questions agents asked you, cancel a task, or open the agent's conversation in its app. Finished tasks
   can be archived one by one (right-click, ⌫, or Archive) or all at once from the toolbar; Unarchive brings one back.
   Archiving only hides a task: agents can still look it up by id.

@@ -468,6 +468,36 @@ describe("a new conversation per task", () => {
     await flush();
   };
 
+  it("records where each side works: the sender's conversation and the folder the new one opened in", async () => {
+    const t = setupOpen({ ...team, d: { driver: "opener", app: "codex", session: "d-1" }, e: { driver: "opener", app: "codex", session: "e-1" } }, {
+      "d-1": "/work/app",
+      "e-1": "/work/site",
+    });
+    const [x] = t.hub.send({ from: "e", to: "d", text: "Build it", fromSession: "e-1" });
+    for (let i = 0; i < 4; i++) await flush();
+    expect(t.store.task(x.id)).toMatchObject({ from_folder: "/work/site", to_folder: "/work/app", to_session: "new-1" });
+    // A conversation the app has no folder for (Antigravity's new ones): what earlier tasks saw there.
+    expect(t.store.folderOfSession("new-1")).toBe("/work/app");
+    expect(t.hub.taskView(t.store.task(x.id)!).to_place).toMatchObject({ folder: "/work/app", project: "app", branch: null });
+  });
+
+  it("asks a pull agent's app where its calling conversation works", async () => {
+    const store = new Store(":memory:");
+    const h = new Hub(normalizeConfig({ agents: { p: { driver: "pull", app: "claude-code" }, q: { driver: "pull" } } }), store, {
+      drivers: builtinDrivers,
+      os: { notify: () => {}, copy: () => {} },
+      hubUrl: "http://x",
+      pullFolder: (id, app) => (app === "claude-code" ? `/work/${id}` : undefined),
+    });
+    hub = h;
+    const [x] = h.send({ from: "p", to: "q", text: "go" });
+    await flush();
+    expect(store.task(x.id)).toMatchObject({ from_folder: "/work/p", to_folder: null });
+    h.takeInbox("q");
+    await flush();
+    expect(store.task(x.id)!.to_folder).toBeNull(); // q is not Claude Code: unknown
+  });
+
   it("opens one for each new task, in the folder of the current one, starting with the agent's instructions", async () => {
     const t = setupOpen(team, { "d-1": "/work/app" });
     const [t1] = t.hub.send({ from: "a", to: "d", text: "Build the OCR window" });

@@ -24,6 +24,10 @@ export interface Task {
   to_session: string | null;
   /** The folder the sender asked for, when the task opens a new conversation. */
   folder: string | null;
+  /** The folder the sender's conversation works in, when known. */
+  from_folder: string | null;
+  /** The folder the assignee's conversation works in, when known (filled in on delivery). */
+  to_folder: string | null;
   text: string;
   status: TaskStatus;
   result: string | null;
@@ -45,7 +49,8 @@ CREATE TABLE IF NOT EXISTS tasks(
   from_agent TEXT NOT NULL, from_session TEXT, to_agent TEXT NOT NULL, to_session TEXT,
   text TEXT NOT NULL, status TEXT NOT NULL, result TEXT, result_auto INTEGER NOT NULL DEFAULT 0,
   result_seen INTEGER NOT NULL DEFAULT 0, folder TEXT,
-  created_at INTEGER NOT NULL, delivered_at INTEGER, finished_at INTEGER, archived_at INTEGER);
+  created_at INTEGER NOT NULL, delivered_at INTEGER, finished_at INTEGER, archived_at INTEGER,
+  from_folder TEXT, to_folder TEXT);
 CREATE INDEX IF NOT EXISTS tasks_to ON tasks(to_agent, status);
 CREATE INDEX IF NOT EXISTS tasks_from ON tasks(from_agent, result_seen);
 CREATE TABLE IF NOT EXISTS agent_state(agent_id TEXT PRIMARY KEY, session TEXT, mcp_seen_at INTEGER);
@@ -62,6 +67,8 @@ function toTask(r: any): Task {
     to_agent: r.to_agent,
     to_session: r.to_session ?? null,
     folder: r.folder ?? null,
+    from_folder: r.from_folder ?? null,
+    to_folder: r.to_folder ?? null,
     text: r.text,
     status: r.status,
     result: r.result ?? null,
@@ -91,6 +98,8 @@ export class Store {
     if (!has("agent_state", "mcp_seen_at")) this.db.exec("ALTER TABLE agent_state ADD COLUMN mcp_seen_at INTEGER");
     if (!has("tasks", "folder")) this.db.exec("ALTER TABLE tasks ADD COLUMN folder TEXT");
     if (!has("tasks", "archived_at")) this.db.exec("ALTER TABLE tasks ADD COLUMN archived_at INTEGER");
+    if (!has("tasks", "from_folder")) this.db.exec("ALTER TABLE tasks ADD COLUMN from_folder TEXT");
+    if (!has("tasks", "to_folder")) this.db.exec("ALTER TABLE tasks ADD COLUMN to_folder TEXT");
   }
 
   close() {
@@ -171,6 +180,19 @@ export class Store {
   /** The conversation a task was delivered into (it opened a new one). */
   setTaskSession(id: number, session: string) {
     this.db.prepare("UPDATE tasks SET to_session = ? WHERE id = ?").run(session, id);
+  }
+  /** Record where each side works; a folder already known is kept. */
+  setFolders(id: number, from: string | null, to: string | null) {
+    this.db.prepare("UPDATE tasks SET from_folder = COALESCE(from_folder, ?), to_folder = COALESCE(to_folder, ?) WHERE id = ?").run(from, to, id);
+  }
+  /** The folder a conversation was last seen working in, from earlier tasks. */
+  folderOfSession(session: string): string | undefined {
+    const r = this.db
+      .prepare(
+        "SELECT f FROM (SELECT id, to_folder AS f FROM tasks WHERE to_session = ? AND to_folder IS NOT NULL UNION ALL SELECT id, from_folder AS f FROM tasks WHERE from_session = ? AND from_folder IS NOT NULL) ORDER BY id DESC LIMIT 1",
+      )
+      .get(session, session) as any;
+    return r?.f ?? undefined;
   }
   /** The agent a conversation belongs to, from the tasks that went to or came from it. */
   agentOfSession(session: string): string | undefined {
