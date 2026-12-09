@@ -308,7 +308,7 @@ struct TaskDetailView: View {
     private func section(_ title: String, _ body: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.subheadline).fontWeight(.semibold)
-            Text(body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            MarkdownView(source: body)
                 .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
         }
     }

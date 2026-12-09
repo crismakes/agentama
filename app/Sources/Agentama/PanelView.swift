@@ -241,6 +241,7 @@ struct TaskLook {
     }
 }
 
+/// A task's first line as plain text: Markdown markers (`#`, `**`, list bullets) left out.
 func firstLine(_ s: String) -> String {
-    s.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+    MarkdownBlock.plainFirstLine(s)
 }
