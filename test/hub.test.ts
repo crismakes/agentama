@@ -559,6 +559,8 @@ describe("a new conversation per task", () => {
     const t = setupOpen({ ...team, e: { driver: "opener", app: "antigravity", session: "e-1" } });
     t.apps.d = { has: ["d-7"], running: [] };
     t.apps.e = { has: [], running: ["e-2"] };
+    expect(await t.hub.callerConversation("e")).toBe("e-2"); // what whoami tells it
+    expect(await t.hub.callerConversation("d")).toBe("d-1");
     const [x] = await t.hub.sendAsync({ from: "e", to: "d-7", text: "Which branch did you change?" });
     expect(x).toMatchObject({ to_agent: "d", to_session: "d-7", from_session: "e-2" });
     await flush();

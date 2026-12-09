@@ -123,6 +123,8 @@ export interface AntigravityApi {
 interface Server {
   address: string;
   token: string;
+  /** The agy CLI's own server (`agy --hub`), used only while the desktop app's is not there. */
+  cli: boolean;
 }
 
 function pidAlive(pid: unknown): boolean {
@@ -168,7 +170,7 @@ export function discoverServer(appDataDir: string, commandOf: (pid: number) => s
     .filter((x): x is { info: any; mtime: number } => !!x && pidAlive(x.info.pid) && x.info.httpPort && x.info.csrfToken)
     .map((x) => ({ ...x, cli: isAgyCli(commandOf(x.info.pid)) }))
     .sort((a, b) => Number(a.cli) - Number(b.cli) || b.mtime - a.mtime)[0];
-  return found ? { address: `127.0.0.1:${found.info.httpPort}`, token: String(found.info.csrfToken) } : undefined;
+  return found ? { address: `127.0.0.1:${found.info.httpPort}`, token: String(found.info.csrfToken), cli: found.cli } : undefined;
 }
 
 /**
@@ -190,11 +192,27 @@ export function agentapiError(code: number | null, stdout: string, stderr: strin
 
 export type Rpc = ((method: string, body: unknown) => Promise<any>) & { server: (refresh?: boolean) => Server };
 
-/** Calls the running language server's Connect API, re-discovering it once if Antigravity restarted. */
-export function createRpc(appDataDir: string): Rpc {
+/** How often to look for the desktop app's server again while only the agy CLI's is there. */
+const CLI_RECHECK_MS = 10_000;
+
+/**
+ * Calls the running language server's Connect API, re-discovering it once if Antigravity restarted. The agy CLI's
+ * server keeps answering after the desktop app comes back, but it sees other turns (and not the desktop app's new
+ * conversations), so while on it, look again for the desktop app's every few seconds.
+ */
+export function createRpc(
+  appDataDir: string,
+  opts: { commandOf?: (pid: number) => string; cliRecheckMs?: number } = {},
+): Rpc {
+  const recheckMs = opts.cliRecheckMs ?? CLI_RECHECK_MS;
   let server: Server | undefined;
+  let foundAt = 0;
   const getServer = (refresh = false) => {
-    if (refresh || !server) server = discoverServer(appDataDir);
+    if (server?.cli && Date.now() - foundAt >= recheckMs) refresh = true;
+    if (refresh || !server) {
+      server = discoverServer(appDataDir, opts.commandOf);
+      foundAt = Date.now();
+    }
     if (!server) throw new Error(`Antigravity is not running (no live discovery file in ${join(appDataDir, "daemon")})`);
     return server;
   };

@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   agentapiError,
   createAntigravityDriver,
+  createRpc,
   discoverServer,
   pendingApproval,
   StatusTracker,
@@ -93,7 +94,7 @@ describe("discoverServer", () => {
     mkdirSync(join(dir, "daemon"));
     writeFileSync(join(dir, "daemon", "hub_111.json"), JSON.stringify({ pid: 999_999_999, httpPort: 111, csrfToken: "stale" }));
     writeFileSync(join(dir, "daemon", "hub_222.json"), JSON.stringify({ pid: process.pid, httpsPort: 221, httpPort: 222, lsVersion: "2.38.0", csrfToken: "live" }));
-    expect(discoverServer(dir)).toEqual({ address: "127.0.0.1:222", token: "live" });
+    expect(discoverServer(dir)).toEqual({ address: "127.0.0.1:222", token: "live", cli: false });
     expect(discoverServer(join(dir, "nope"))).toBeUndefined();
   });
 
@@ -109,8 +110,27 @@ describe("discoverServer", () => {
     };
     const later = new Date(Date.now() + 5000);
     utimesSync(join(dir, "daemon", "hub_302.json"), later, later);
-    expect(discoverServer(dir, (pid) => cmds[pid] ?? "")).toEqual({ address: "127.0.0.1:301", token: "desktop" });
-    expect(discoverServer(dir, () => "")).toEqual({ address: "127.0.0.1:302", token: "cli" });
+    expect(discoverServer(dir, (pid) => cmds[pid] ?? "")).toEqual({ address: "127.0.0.1:301", token: "desktop", cli: false });
+    expect(discoverServer(dir, () => "")).toEqual({ address: "127.0.0.1:302", token: "cli", cli: false });
+  });
+
+  it("does not stay on the agy CLI's server once the desktop app's is back", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agy-"));
+    mkdirSync(join(dir, "daemon"));
+    const cmds: Record<number, string> = {
+      [process.pid]: "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone",
+      [process.ppid]: "/Users/me/.gemini/bin/agy --hub --hub-port=402 --app_data_dir=antigravity",
+    };
+    // The desktop app is closed: only `agy --hub` is there.
+    writeFileSync(join(dir, "daemon", "hub_402.json"), JSON.stringify({ pid: process.ppid, httpPort: 402, csrfToken: "cli" }));
+    const rpc = createRpc(dir, { commandOf: (pid) => cmds[pid] ?? "", cliRecheckMs: 0 });
+    expect(rpc.server().address).toBe("127.0.0.1:402");
+    // The desktop app starts again; the CLI's server still answers, so no request fails to trigger a refresh.
+    writeFileSync(join(dir, "daemon", "hub_401.json"), JSON.stringify({ pid: process.pid, httpPort: 401, csrfToken: "desktop" }));
+    expect(rpc.server().address).toBe("127.0.0.1:401");
+    // The desktop app's server is kept without looking again.
+    rmSync(join(dir, "daemon", "hub_401.json"));
+    expect(rpc.server().address).toBe("127.0.0.1:401");
   });
 });
 

@@ -313,6 +313,11 @@ export class Hub extends EventEmitter {
     return running[0];
   }
 
+  /** The conversation an agent is calling from: the one with a turn running, else the one agentama follows. */
+  async callerConversation(agentId: string): Promise<string | null> {
+    return (await this.callerSession(agentId)) ?? this.sessionOf(agentId);
+  }
+
   /**
    * send() for calls from outside (MCP, HTTP): first asks the apps about conversation ids agentama has not seen,
    * and which conversation the sender is calling from.

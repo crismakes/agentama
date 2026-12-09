@@ -47,11 +47,13 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
     {
       description: "Who you are on agentama, which other agents you can hand tasks to (and their conversations), and how it works. Call this first.",
     },
-    guard0(() => {
+    guard0(async () => {
       const snap = hub.snapshot();
       const me = snap.agents.find((a) => a.id === agentId)!;
+      // The conversation calling, not only the one agentama follows: the user may talk to the agent in another one.
+      const mine = await hub.callerConversation(agentId);
       const lines = [
-        `You are "${agentId}"${me.session ? `, in conversation ${me.session}` : ""}.`,
+        `You are "${agentId}"${mine ? `, in conversation ${mine}` : ""}.`,
         "",
         "Agents (name, app, conversation, status):",
         ...snap.agents

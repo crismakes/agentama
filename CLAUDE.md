@@ -149,7 +149,10 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
   the planner step `CORTEX_STEP_STATUS_CANCELED`.
 - `agy --hub` (left running by the `agy` CLI) is a second language server with its own `hub_<port>.json` in the same
   daemon dir. It sees the same conversations but runs them apart from the desktop app (step counts differ). The
-  driver prefers the server whose process is not `agy`; the newest file alone is not enough.
+  driver prefers the server whose process is not `agy`; the newest file alone is not enough. The `agy` server keeps
+  answering after the desktop app quits and comes back, so the driver once stayed on it overnight (2026-12-09): it
+  saw neither the desktop app's running turn nor its new conversations, and an answer went to an old conversation.
+  While on the `agy` server the driver now looks for the desktop app's every 10 s.
 - MCP: the desktop app reads `~/.gemini/config/mcp_config.json` (`{"mcpServers": {"x": {"url": …}}}`, Streamable
   HTTP, `serverUrl` also accepted; `agy mcp add` writes the same file) and picked up a change without a restart.
   `GetMcpServerStates` shows `MCP_SERVER_STATUS_READY` + tools. The model calls tools via `call_mcp_tool`.
