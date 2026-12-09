@@ -192,6 +192,12 @@ common(program.command("cancel <task>").description("Cancel a task; its sender i
   console.log(`#${r.task.id} canceled.`);
 });
 
+common(program.command("archive [tasks...]").description("Put finished tasks away (all finished ones without ids)")).action(async (tasks: string[], opts) => {
+  const ids = tasks.map((t) => Number(String(t).replace("#", "")));
+  const r = await api(opts, "/api/tasks/archive", { method: "POST", body: JSON.stringify(ids.length ? { ids } : {}) });
+  console.log(r.archived.length ? `Archived ${r.archived.map((i: number) => "#" + i).join(", ")}.` : "Nothing to archive.");
+});
+
 common(program.command("status").description("Show agents and tasks")).action(async (opts) => {
   const s = await api(opts, "/api/state");
   console.log("Agents:");

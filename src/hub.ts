@@ -447,6 +447,26 @@ export class Hub extends EventEmitter {
     return this.finish(t, "canceled", `Canceled by ${by}.`, false);
   }
 
+  /** The human puts finished tasks away: the given ones, or every finished one. Open tasks are left alone. */
+  archive(ids?: number[]): number[] {
+    for (const id of ids ?? []) {
+      const t = this.store.task(id);
+      if (!t) throw new HubError(`Unknown task #${id}`);
+      if (!FINISHED.includes(t.status)) throw new HubError(`Task #${id} is still open; cancel it first`);
+    }
+    const done = this.store.transaction(() => this.store.archive(ids ?? null, this.now()));
+    if (done.length) this.emit("event", { type: "archived", ids: done });
+    return done;
+  }
+
+  unarchive(taskId: number): Task {
+    if (!this.store.task(taskId)) throw new HubError(`Unknown task #${taskId}`);
+    this.store.unarchive(taskId);
+    const t = this.store.task(taskId)!;
+    this.emitTask(t);
+    return t;
+  }
+
   private finish(t: Task, status: Task["status"], result: string, auto: boolean): Task {
     this.store.finishTask(t.id, status, result, auto, this.now());
     const done = this.store.task(t.id)!;

@@ -34,11 +34,15 @@ struct TaskInfo: Codable, Identifiable, Equatable {
     let createdAt: Double
     let deliveredAt: Double?
     let finishedAt: Double?
+    var archivedAt: Double? = nil
 
     var isOpen: Bool { status == "queued" || status == "working" }
     var created: Date { Date(timeIntervalSince1970: createdAt / 1000) }
     var finished: Date? { finishedAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
+    var isArchived: Bool { archivedAt != nil }
 }
+
+struct TasksResponse: Codable { let tasks: [TaskInfo] }
 
 struct HubState: Codable {
     var agents: [AgentInfo]

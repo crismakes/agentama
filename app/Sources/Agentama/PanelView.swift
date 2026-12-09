@@ -87,7 +87,7 @@ struct PanelTasks: View {
                 }
                 ForEach(active) { task in taskRow(task) }
                 if !model.finished.isEmpty {
-                    PanelHeader(t("最近完成", "Recently Finished"))
+                    PanelHeader(t("最近完成", "Recently Finished"), action: (t("全部清除", "Clear All"), { model.archive() }))
                     ForEach(model.finished.prefix(5)) { task in taskRow(task) }
                 }
             }
@@ -107,11 +107,23 @@ struct PanelTasks: View {
 
 struct PanelHeader: View {
     let title: String
-    init(_ title: String) { self.title = title }
+    /// A small button on the right, like Notification Center's "Clear".
+    var action: (String, () -> Void)?
+    init(_ title: String, action: (String, () -> Void)? = nil) {
+        self.title = title
+        self.action = action
+    }
 
     var body: some View {
-        Text(title).font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
-            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 3)
+        HStack {
+            Text(title).font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
+            Spacer()
+            if let action {
+                Button(action.0, action: action.1).buttonStyle(.borderless).font(.caption)
+                    .help(t("移到看板的「已归档」", "Moves them to Archived in the board"))
+            }
+        }
+        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 3)
     }
 }
 

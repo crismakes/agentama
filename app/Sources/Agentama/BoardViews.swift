@@ -34,14 +34,20 @@ struct BoardWindow: View {
             Button(t("好", "OK")) { model.lastError = nil }
         } message: { Text(model.lastError ?? "") }
         .onAppear {
-            Task { await model.refresh() }
-            if model.needsYou > 0 { filter = .needsYou }
+            Task {
+                await model.refresh()
+                follow(model.selectedTask)
+            }
+            if model.selectedTask == nil && model.needsYou > 0 { filter = .needsYou }
+            follow(model.selectedTask)
         }
-        .onChange(of: model.selectedTask) { id in
-            // A task opened from the panel or a notification: make sure the list shows it.
-            guard let id, let task = model.task(id), let f = filter, !f.contains(task, model: model) else { return }
-            filter = task.isOpen ? (task.toAgent == "human" ? .needsYou : .active) : .finished
-        }
+        .onChange(of: model.selectedTask) { follow($0) }
+    }
+
+    /// A task opened from the panel or a notification: make sure the list shows it.
+    private func follow(_ id: Int?) {
+        guard let id, let task = model.task(id), let f = filter, !f.contains(task, model: model) else { return }
+        filter = task.isArchived ? .archived : task.isOpen ? (task.toAgent == "human" ? .needsYou : .active) : .finished
     }
 
     private var sidebar: some View {
@@ -51,6 +57,7 @@ struct BoardWindow: View {
                 row(.active, t("进行中", "In Progress"), "arrow.triangle.2.circlepath", model.queued.count + model.working.count)
                 row(.finished, t("已完成", "Finished"), "checkmark.circle", 0)
                 row(.all, t("全部", "All"), "tray.full", 0)
+                row(.archived, t("已归档", "Archived"), "archivebox", 0)
             }
             Section(t("Agent", "Agents")) {
                 ForEach(model.agents) { a in
@@ -74,7 +81,7 @@ struct BoardWindow: View {
 }
 
 enum BoardFilter: Hashable {
-    case needsYou, active, finished, all
+    case needsYou, active, finished, all, archived
     case agent(String)
 
     var title: String {
@@ -83,6 +90,7 @@ enum BoardFilter: Hashable {
         case .active: return t("进行中", "In Progress")
         case .finished: return t("已完成", "Finished")
         case .all: return t("全部任务", "All Tasks")
+        case .archived: return t("已归档", "Archived")
         case .agent(let id): return id
         }
     }
@@ -90,6 +98,7 @@ enum BoardFilter: Hashable {
     @MainActor
     func contains(_ task: TaskInfo, model: AppModel) -> Bool {
         switch self {
+        case .archived: return task.isArchived
         case .needsYou: return task.toAgent == "human" && task.status == "working"
         case .active: return task.isOpen && task.toAgent != "human"
         case .finished: return !task.isOpen
@@ -104,7 +113,7 @@ struct TaskList: View {
     let filter: BoardFilter
 
     var body: some View {
-        let tasks = model.state.tasks
+        let tasks = (filter == .archived ? model.archived : model.state.tasks)
             .filter { filter.contains($0, model: model) }
             .sorted { a, b in a.isOpen != b.isOpen ? a.isOpen : (a.finishedAt ?? a.createdAt) > (b.finishedAt ?? b.createdAt) }
         List(selection: $model.selectedTask) {
@@ -124,7 +133,29 @@ struct TaskList: View {
                     }
                 }
             }
-            ForEach(tasks) { task in TaskRow(task: task).tag(task.id) }
+            ForEach(tasks) { task in
+                TaskRow(task: task).tag(task.id)
+                    .contextMenu {
+                        if task.isArchived {
+                            Button(t("恢复", "Unarchive")) { model.unarchive(task.id) }
+                        } else if !task.isOpen {
+                            Button(t("归档", "Archive")) { model.archive([task.id]) }
+                        }
+                    }
+            }
+        }
+        .onDeleteCommand {
+            // ⌫ puts the selected finished task away, like Mail.
+            if let id = model.selectedTask, let task = model.task(id), !task.isOpen, !task.isArchived { model.archive([id]) }
+        }
+        .toolbar {
+            if filter != .archived {
+                ToolbarItem {
+                    Button { model.archive() } label: { Label(t("归档所有已完成", "Archive All Finished"), systemImage: "archivebox") }
+                        .help(t("把所有已完成的任务移到「已归档」", "Move every finished task to Archived"))
+                        .disabled(model.finished.isEmpty)
+                }
+            }
         }
         .overlay {
             if tasks.isEmpty && !(filter == .needsYou && !model.waitingApps.isEmpty) {
@@ -135,13 +166,14 @@ struct TaskList: View {
     }
 
     private var emptyText: String {
-        if model.state.tasks.isEmpty {
+        if model.state.tasks.isEmpty && filter != .archived {
             return t("还没有任务。在任一 agent 的对话里说「用 tama 发给 codex …」，任务就会出现在这里。",
                      "No tasks yet. Tell any agent \"use tama to send … to codex\" and the task shows up here.")
         }
         switch filter {
         case .needsYou: return t("没有要你处理的事", "Nothing needs you")
         case .active: return t("没有进行中的任务", "Nothing in progress")
+        case .archived: return t("没有归档的任务。已完成的任务可以右键或按 ⌫ 归档。", "Nothing archived. Archive a finished task with right-click or ⌫.")
         default: return t("没有任务", "No tasks")
         }
     }
@@ -208,6 +240,10 @@ struct TaskDetailView: View {
                 Spacer()
                 if task.isOpen {
                     Button(t("取消任务", "Cancel task"), role: .destructive) { model.perform { try await model.client.cancel(task: task.id) } }
+                } else if task.isArchived {
+                    Button(t("恢复", "Unarchive")) { model.unarchive(task.id) }
+                } else {
+                    Button(t("归档", "Archive")) { model.archive([task.id]) }
                 }
             }
             .padding(12)

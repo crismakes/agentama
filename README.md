@@ -76,10 +76,12 @@ page"*. The task opens a new Codex conversation, and Codex's answer comes back t
 ## The menu bar app
 
 - **The panel** (click the icon): the agents with a status dot, what needs you, what is in progress and the last
-  few finished tasks. Click a task to open it on the board.
-- **The board** (Open Board): filters (Needs You, In Progress, Finished, All) and agents on the left, the tasks in
-  the middle, the task on the right: who sent it from which conversation, the answer, the tasks it handed on.
-  Answer questions agents asked you, cancel a task, or open the agent's conversation in its app.
+  few finished tasks (Clear All moves them to Archived). Click a task to open it on the board.
+- **The board** (Open Board): filters (Needs You, In Progress, Finished, All, Archived) and agents on the left, the
+  tasks in the middle, the task on the right: who sent it from which conversation, the answer, the tasks it handed on.
+  Answer questions agents asked you, cancel a task, or open the agent's conversation in its app. Finished tasks
+  can be archived one by one (right-click, ⌫, or Archive) or all at once from the toolbar; Unarchive brings one back.
+  Archiving only hides a task: agents can still look it up by id.
 - **Settings…**: connect and disconnect apps (Apps), and where agentama's service, config and log are (General).
 - Notifications when an agent asks you something, when an app waits for your approval, and when an agent seems stuck.
 
@@ -154,6 +156,7 @@ Harnesses that only launch stdio MCP servers use `agentama mcp --agent <id>`.
 ```text
 agentama serve [--no-notify] | init | connect <agent> | instructions <agent> | mcp --agent <id>
 agentama send --to codex,antigravity [--together] [--folder <path>] "text" | reply <task> "text" | cancel <task>
+agentama archive [<task> …]                # finished tasks off the board; no ids: all finished ones
 agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <id>
 # tama is a short alias: tama status, tama send …
 ```

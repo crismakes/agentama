@@ -318,13 +318,22 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
       }
 
       // ── tasks
-      if (path === "/api/tasks" && req.method === "GET") return send(res, 200, { tasks: hub.store.listTasks(Number(u.searchParams.get("recent") ?? 100)) });
+      if (path === "/api/tasks" && req.method === "GET") {
+        if (u.searchParams.get("archived")) return send(res, 200, { tasks: hub.store.archivedTasks(Number(u.searchParams.get("limit") ?? 200)) });
+        return send(res, 200, { tasks: hub.store.listTasks(Number(u.searchParams.get("recent") ?? 100)) });
+      }
+      // Archive finished tasks: { ids: [...] }, or all finished ones without ids.
+      if (path === "/api/tasks/archive" && req.method === "POST") {
+        const b = (await readBody(req)) ?? {};
+        const ids = Array.isArray(b.ids) ? b.ids.map(Number) : undefined;
+        return send(res, 200, { archived: hub.archive(ids) });
+      }
       if (path === "/api/tasks" && req.method === "POST") {
         const b = (await readBody(req)) ?? {};
         const tasks = await hub.sendAsync({ from: b.from ?? HUMAN, to: b.to, text: b.text, together: !!b.together, parent: b.parent, folder: b.folder || undefined });
         return send(res, 200, { tasks });
       }
-      const taskMatch = path.match(/^\/api\/tasks\/(\d+)(?:\/(reply|cancel))?$/);
+      const taskMatch = path.match(/^\/api\/tasks\/(\d+)(?:\/(reply|cancel|archive|unarchive))?$/);
       if (taskMatch) {
         const id = Number(taskMatch[1]);
         if (!taskMatch[2] && req.method === "GET") {
@@ -336,6 +345,11 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
           return send(res, 200, { task: hub.reply(b.as ?? HUMAN, id, b.text) });
         }
         if (taskMatch[2] === "cancel" && req.method === "POST") return send(res, 200, { task: hub.cancel(id) });
+        if (taskMatch[2] === "archive" && req.method === "POST") {
+          hub.archive([id]);
+          return send(res, 200, { task: hub.store.task(id) });
+        }
+        if (taskMatch[2] === "unarchive" && req.method === "POST") return send(res, 200, { task: hub.unarchive(id) });
       }
 
       if (path === "/api/wait" && req.method === "GET") {

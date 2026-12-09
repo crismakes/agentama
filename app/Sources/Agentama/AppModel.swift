@@ -12,6 +12,8 @@ enum Connection: Equatable {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var state = HubState.empty
+    /// Tasks the human put away; loaded with the state.
+    @Published var archived: [TaskInfo] = []
     @Published var connection: Connection = .connecting
     @Published var selectedTask: Int?
     @Published var lastError: String?
@@ -38,7 +40,7 @@ final class AppModel: ObservableObject {
 
     var agents: [AgentInfo] { state.agents.filter { !$0.isHuman } }
     func agent(_ id: String) -> AgentInfo? { state.agents.first { $0.id == id } }
-    func task(_ id: Int) -> TaskInfo? { state.tasks.first { $0.id == id } }
+    func task(_ id: Int) -> TaskInfo? { state.tasks.first { $0.id == id } ?? archived.first { $0.id == id } }
 
     var queued: [TaskInfo] { state.tasks.filter { $0.status == "queued" }.sorted { $0.id < $1.id } }
     var working: [TaskInfo] { state.tasks.filter { $0.status == "working" && $0.toAgent != "human" }.sorted { $0.id < $1.id } }
@@ -67,6 +69,7 @@ final class AppModel: ObservableObject {
         while true {
             if let s = try? await client.state() {
                 state = s
+                archived = (try? await client.archivedTasks()) ?? archived
                 connection = .connected
                 launched = false // if this hub goes away later, start one again
                 do {
@@ -111,6 +114,7 @@ final class AppModel: ObservableObject {
             return
         }
         if ev.type == "task", let task = ev.task {
+            if !task.isArchived { archived.removeAll { $0.id == task.id } }
             if let i = state.tasks.firstIndex(where: { $0.id == task.id }) { state.tasks[i] = task } else { state.tasks.insert(task, at: 0) }
             return
         }
@@ -128,6 +132,17 @@ final class AppModel: ObservableObject {
 
     func refresh() async {
         if let s = try? await client.state() { state = s }
+        if let a = try? await client.archivedTasks() { archived = a }
+    }
+
+    /// Put finished tasks away: the given ones, or all finished ones.
+    func archive(_ ids: [Int]? = nil) {
+        if let sel = selectedTask, let t = task(sel), !t.isOpen, ids?.contains(sel) ?? true { selectedTask = nil }
+        perform { try await self.client.archive(tasks: ids) }
+    }
+
+    func unarchive(_ id: Int) {
+        perform { try await self.client.unarchive(task: id) }
     }
 
     // ── actions

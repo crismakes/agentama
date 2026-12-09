@@ -25,7 +25,11 @@ final class HubClient {
     }
 
     private func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> Data {
-        var req = URLRequest(url: base.appendingPathComponent(path))
+        // Not appendingPathComponent: it would escape the "?" of a query.
+        var root = base.absoluteString
+        while root.hasSuffix("/") { root.removeLast() }
+        guard let url = URL(string: root + "/" + path) else { throw HubAPIError(message: "bad path \(path)") }
+        var req = URLRequest(url: url)
         req.httpMethod = method
         req.timeoutInterval = timeout
         if let body {
@@ -53,6 +57,17 @@ final class HubClient {
     func cancel(task: Int) async throws {
         _ = try await request("POST", "api/tasks/\(task)/cancel")
     }
+
+    /// Archive finished tasks: the given ones, or every finished one.
+    func archive(tasks: [Int]? = nil) async throws {
+        _ = try await request("POST", "api/tasks/archive", body: tasks.map { ["ids": $0] } ?? [:])
+    }
+
+    func unarchive(task: Int) async throws {
+        _ = try await request("POST", "api/tasks/\(task)/unarchive")
+    }
+
+    func archivedTasks() async throws -> [TaskInfo] { try await get("api/tasks?archived=1", as: TasksResponse.self).tasks }
 
     // ── setup
 

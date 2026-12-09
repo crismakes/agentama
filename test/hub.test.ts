@@ -304,6 +304,21 @@ describe("pull agents and the human", () => {
     expect(t.store.task(x.id)).toMatchObject({ status: "canceled", result: "Canceled by human." });
     expect(t.sent.a[0]).toContain(`Your task was canceled: #${x.id}`);
   });
+
+  it("archives finished tasks off the board, keeps open ones, and can bring them back", async () => {
+    const t = setup(trio);
+    const [x] = t.hub.send({ from: "a", to: "b", text: "one" });
+    const [y] = t.hub.send({ from: "a", to: "c", text: "two" });
+    await flush();
+    await t.end("b", "done one");
+    expect(() => t.hub.archive([y.id])).toThrow(/still open/);
+    expect(t.hub.archive()).toEqual([x.id]);
+    expect(t.store.listTasks().map((k) => k.id)).toEqual([y.id]);
+    expect(t.store.archivedTasks().map((k) => k.id)).toEqual([x.id]);
+    expect(t.store.task(x.id)!.result).toBe("done one"); // still there for tasks(id)
+    t.hub.unarchive(x.id);
+    expect(t.store.listTasks().map((k) => k.id).sort()).toEqual([x.id, y.id].sort());
+  });
 });
 
 describe("attention", () => {

@@ -49,6 +49,9 @@ bar app shows the board and notifies the human.
 - **Native menu bar app instead of a web dashboard (decided 2026-12-06).** The human works in the agents' apps;
   agentama only needs a glanceable board and notifications. No task composer in the app (removed 2026-12-07): the
   owner tells one agent what to do and it hands out the work (`agentama send` and `POST /api/tasks` remain). The hub's JSON API stays, so other UIs can be built.
+- **Archive, not delete (decided 2026-12-09).** Finished tasks can be archived (`archived_at`; board, panel's Clear
+  All, `agentama archive`): gone from the board and the panel, still in the database, so `tasks(id)` and parent/child
+  links keep working and unseen results are still delivered. Open tasks must be canceled first.
 
 ## Layout
 

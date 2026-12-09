@@ -34,6 +34,8 @@ export interface Task {
   created_at: number;
   delivered_at: number | null;
   finished_at: number | null;
+  /** Put away by the human: hidden from the board, kept for agents' tasks(id) and history. */
+  archived_at: number | null;
 }
 
 const SCHEMA = `
@@ -43,7 +45,7 @@ CREATE TABLE IF NOT EXISTS tasks(
   from_agent TEXT NOT NULL, from_session TEXT, to_agent TEXT NOT NULL, to_session TEXT,
   text TEXT NOT NULL, status TEXT NOT NULL, result TEXT, result_auto INTEGER NOT NULL DEFAULT 0,
   result_seen INTEGER NOT NULL DEFAULT 0, folder TEXT,
-  created_at INTEGER NOT NULL, delivered_at INTEGER, finished_at INTEGER);
+  created_at INTEGER NOT NULL, delivered_at INTEGER, finished_at INTEGER, archived_at INTEGER);
 CREATE INDEX IF NOT EXISTS tasks_to ON tasks(to_agent, status);
 CREATE INDEX IF NOT EXISTS tasks_from ON tasks(from_agent, result_seen);
 CREATE TABLE IF NOT EXISTS agent_state(agent_id TEXT PRIMARY KEY, session TEXT, mcp_seen_at INTEGER);
@@ -68,6 +70,7 @@ function toTask(r: any): Task {
     created_at: Number(r.created_at),
     delivered_at: n(r.delivered_at),
     finished_at: n(r.finished_at),
+    archived_at: n(r.archived_at),
   };
 }
 
@@ -87,6 +90,7 @@ export class Store {
     const has = (table: string, col: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as any[]).some((c) => c.name === col);
     if (!has("agent_state", "mcp_seen_at")) this.db.exec("ALTER TABLE agent_state ADD COLUMN mcp_seen_at INTEGER");
     if (!has("tasks", "folder")) this.db.exec("ALTER TABLE tasks ADD COLUMN folder TEXT");
+    if (!has("tasks", "archived_at")) this.db.exec("ALTER TABLE tasks ADD COLUMN archived_at INTEGER");
   }
 
   close() {
@@ -137,14 +141,32 @@ export class Store {
   children(id: number): Task[] {
     return this.db.prepare("SELECT * FROM tasks WHERE parent = ? ORDER BY id").all(id).map(toTask);
   }
-  /** Open tasks, then the most recent finished ones. */
+  /** Open tasks, then the most recent finished ones that are not archived. */
   listTasks(recent = 100): Task[] {
     return this.db
       .prepare(
-        "SELECT * FROM tasks WHERE status IN ('queued','working') UNION SELECT * FROM (SELECT * FROM tasks WHERE status IN ('done','failed','canceled') ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
+        "SELECT * FROM tasks WHERE status IN ('queued','working') UNION SELECT * FROM (SELECT * FROM tasks WHERE status IN ('done','failed','canceled') AND archived_at IS NULL ORDER BY id DESC LIMIT ?) ORDER BY id DESC",
       )
       .all(recent)
       .map(toTask);
+  }
+  /** Archived tasks, most recently archived first. */
+  archivedTasks(limit = 200): Task[] {
+    return this.db.prepare("SELECT * FROM tasks WHERE archived_at IS NOT NULL ORDER BY archived_at DESC, id DESC LIMIT ?").all(limit).map(toTask);
+  }
+  /** Archive finished tasks: the given ones, or all of them. Returns the ids archived. */
+  archive(ids: number[] | null, now: number): number[] {
+    const where = "status IN ('done','failed','canceled') AND archived_at IS NULL";
+    const rows = (ids
+      ? this.db.prepare(`SELECT id FROM tasks WHERE ${where} AND id IN (${ids.map(() => "?").join(",") || "NULL"})`).all(...ids)
+      : this.db.prepare(`SELECT id FROM tasks WHERE ${where}`).all()) as any[];
+    const out = rows.map((r) => Number(r.id));
+    const upd = this.db.prepare("UPDATE tasks SET archived_at = ? WHERE id = ?");
+    for (const id of out) upd.run(now, id);
+    return out;
+  }
+  unarchive(id: number) {
+    this.db.prepare("UPDATE tasks SET archived_at = NULL WHERE id = ?").run(id);
   }
   /** The conversation a task was delivered into (it opened a new one). */
   setTaskSession(id: number, session: string) {
