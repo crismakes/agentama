@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch id {
         case "board":
             root = AnyView(BoardWindow())
-            size = NSSize(width: 1040, height: 640)
+            size = NSSize(width: 1120, height: 780)
             title = "agentama"
         case "settings":
             root = AnyView(SettingsView())
@@ -62,7 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         default:
             return
         }
-        let host = NSHostingController(rootView: root.environmentObject(model))
+        let host = NSHostingController(rootView: HostedScene(root.environmentObject(model)))
         host.sizingOptions = id == "panel" ? [.preferredContentSize] : [.minSize]
         let w = NSWindow(contentViewController: host)
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]

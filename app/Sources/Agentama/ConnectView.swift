@@ -4,7 +4,12 @@ import SwiftUI
 
 /// The settings window: the apps (one-click connect) and general information about agentama.
 struct SettingsView: View {
-    @State private var tab = "apps"
+    /// `--tab general` opens on General (for screenshots).
+    @State private var tab: String = {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--tab"), i + 1 < args.count { return args[i + 1] }
+        return "apps"
+    }()
 
     var body: some View {
         ZStack {
@@ -44,51 +49,46 @@ struct GeneralSettings: View {
     @State private var languageError: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MetalSettingsMetrics.sectionGap) {
-            MetalGroup(t("Agent 之间", "Between agents")) {
-                GroupRow(t("提示词语言", "Prompt language")) {
-                    MetalRadioKeys(t("提示词语言", "Prompt language"),
-                                   selection: Binding(get: { model.state.language ?? "en" }, set: setLanguage),
-                                   options: [.init("en", "English"), .init("zh", "中文")])
-                        .disabled(model.connection != .connected)
-                }
-            } footer: {
-                VStack(alignment: .leading, spacing: MetalSpace.s4) {
-                    Text(t("agentama 发给 agent 的说明和消息用这个语言，agent 之间的任务和回复也会用它写。",
-                           "agentama writes its instructions and messages to agents in this language, and agents write their tasks and replies to each other in it."))
-                    if let languageError { Text(languageError).foregroundStyle(Tint.red) }
-                    else if let languageNote { Text(languageNote) }
-                }
-            }
-
-            MetalGroup(t("后台服务", "Background service")) {
-                GroupRow(t("状态", "Status")) {
-                    switch model.connection {
-                    case .connected: MetalStatusBadge(t("运行中", "Running"), led: .live, tone: .quiet)
-                    case .connecting: MetalStatusBadge(t("连接中", "Connecting"), led: .waiting, tone: .quiet, gesture: .breathe)
-                    case .failed: MetalStatusBadge(t("没有运行", "Not running"), led: .failed, tone: .quiet)
+        VStack(alignment: .leading, spacing: MetalSpace.s8) {
+            MetalSettings {
+                MetalSettings.Section(t("Agent 之间", "Between agents")) {
+                    MetalSettings.Row(t("提示词语言", "Prompt language"),
+                                      detail: t("agentama 写给 agent 的说明和消息用这个语言，agent 之间的任务和回复也用它写。",
+                                                "agentama writes to agents in this language, and agents write tasks and replies in it.")) {
+                        MetalSwitcher(t("提示词语言", "Prompt language"),
+                                      selection: Binding(get: { model.state.language ?? "en" }, set: setLanguage),
+                                      options: [(value: "en", title: "English"), (value: "zh", title: "中文")], size: .compact)
+                            .disabled(model.connection != .connected)
                     }
                 }
-                GroupRule()
-                GroupRow(t("地址", "Address")) {
-                    Text(model.state.hubUrl ?? model.client.base.absoluteString).metalType(MetalType.readout).ink(.secondary).textSelection(.enabled)
-                }
-                if let path = model.state.configPath {
-                    GroupRule()
-                    GroupRow(t("配置文件", "Config file"), detail: (path as NSString).abbreviatingWithTildeInPath) {
-                        MetalButton(t("在访达中显示", "Show in Finder"), size: .compact) { reveal(path) }
+                MetalSettings.Section(t("后台服务", "Background service")) {
+                    MetalSettings.Row(t("后台服务", "Background service"), detail: model.state.hubUrl ?? model.client.base.absoluteString) {
+                        serviceBadge
+                    }
+                    if let path = model.state.configPath {
+                        MetalSettings.Row(t("配置文件", "Config file"), detail: (path as NSString).abbreviatingWithTildeInPath) {
+                            MetalButton(t("显示", "Show"), icon: .external, size: .compact) { reveal(path) }
+                        }
+                    }
+                    MetalSettings.Row(t("日志", "Log"), detail: (model.hubProcess.logFile.path as NSString).abbreviatingWithTildeInPath) {
+                        MetalButton(t("显示", "Show"), icon: .external, size: .compact) { reveal(model.hubProcess.logFile.path) }
+                    }
+                    MetalSettings.Row(t("退出 agentama", "Quit agentama"),
+                                      detail: t("菜单栏图标和它启动的后台服务一起停止。", "Stops the menu bar app and the service it started.")) {
+                        MetalButton(t("退出", "Quit"), icon: .close, size: .compact) { NSApp.terminate(nil) }
                     }
                 }
-                GroupRule()
-                GroupRow(t("日志", "Log")) {
-                    MetalButton(t("在访达中显示", "Show in Finder"), size: .compact) { reveal(model.hubProcess.logFile.path) }
-                }
             }
+            if let languageError { Text(languageError).metalType(MetalType.meta).foregroundStyle(Tint.red) }
+            else if let languageNote { Text(languageNote).metalType(MetalType.meta).ink(.secondary) }
+        }
+    }
 
-            HStack {
-                Spacer()
-                MetalButton(t("退出 agentama", "Quit agentama"), icon: .close) { NSApp.terminate(nil) }
-            }
+    @ViewBuilder private var serviceBadge: some View {
+        switch model.connection {
+        case .connected: MetalStatusBadge(t("运行中", "Running"), led: .live, tone: .quiet)
+        case .connecting: MetalStatusBadge(t("连接中", "Connecting"), led: .waiting, tone: .quiet, gesture: .breathe)
+        case .failed: MetalStatusBadge(t("没有运行", "Not running"), led: .failed, tone: .quiet)
         }
     }
 

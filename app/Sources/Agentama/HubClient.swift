@@ -25,6 +25,11 @@ final class HubClient {
     }
 
     private func request(_ method: String, _ path: String, body: [String: Any]? = nil, timeout: TimeInterval = 15) async throws -> Data {
+        // `--demo` shows made-up tasks: whatever it would change belongs to the real service, so nothing but reads
+        // goes out.
+        if DemoState.isOn && method != "GET" {
+            throw HubAPIError(message: t("演示模式不会改动任何东西。", "Demo mode changes nothing."))
+        }
         // Not appendingPathComponent: it would escape the "?" of a query.
         var root = base.absoluteString
         while root.hasSuffix("/") { root.removeLast() }

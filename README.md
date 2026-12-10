@@ -13,7 +13,7 @@ each app's conversation.
 <p>
   <img src="docs/panel.png" alt="The menu bar panel" width="300">
   &nbsp;
-  <img src="docs/board.png" alt="The board window" width="560">
+  <img src="docs/board.png" alt="The desk window" width="560">
 </p>
 
 ## How it works
@@ -40,7 +40,7 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
   handed back within the same chain (codex → antigravity → codex) lands there by itself. An agent finishes what is open
   in one conversation before it starts the next. `new_conversations: false` keeps an agent in its one session.
 - **Guards.** A chain of hand-offs is limited in depth (`max_task_depth`), agents busy too long and tool approvals
-  waiting in an app raise a notification, and a task can be canceled from the board.
+  waiting in an app raise a notification, and a task can be canceled from the desk.
 - **You talk to one agent, it hands out the work.** Tell the agent in the app you are using what to do; it sends
   tasks to the others and their answers come back to it. The menu bar app watches; agents can ask you
   (`send(to="human")`) and you answer there.
@@ -50,10 +50,15 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
 ```bash
 git clone https://github.com/crismakes/agentama && cd agentama
 npm install && npm run build && npm link     # agentama's background service and the `agentama` / `tama` command (not yet on npm)
-app/build.sh && open app/build/agentama.app  # the menu bar app (macOS 14+, needs Xcode to build); it starts agentama for you
+app/build.sh                                 # the menu bar app (macOS 14+, needs Xcode to build)
+ditto app/build/agentama.app /Applications/agentama.app && open /Applications/agentama.app   # it starts agentama for you
 ```
 
-Then click the menu bar icon → **Settings…** → **Apps**. agentama lists the apps it found (Claude Code, Codex,
+The app lives in the menu bar only (no Dock icon, no window at launch). Later, open it from Spotlight (⌘Space,
+"agentama"); to start it at login, add it in System Settings → General → Login Items. After pulling a new version,
+build and copy it again.
+
+Then click the menu bar icon → **Settings** → **Apps**. agentama lists the apps it found (Claude Code, Codex,
 Antigravity); **Connect** (or **Connect All**) does the whole setup for each:
 
 1. adds the agent (`claude`, `codex`, `antigravity`);
@@ -77,16 +82,18 @@ page"*. The task opens a new Codex conversation, and Codex's answer comes back t
 
 Drawn with [MetalUI](https://metalui.dev) ("Soft Hardware"); it follows the Mac's light or dark mode.
 
-- **The panel** (click the icon): the agents with a status dot, what needs you, what is in progress and the last
-  few finished tasks (Clear All moves them to Archived). Click a task to open it on the board.
-- **The board** (Open Board): filters (Needs You, In Progress, Finished, All, Archived) and agents on the left, the
-  tasks in the middle, the task on the right: who sent it from which conversation and project (git repository and
-  branch of the folder each side works in), the answer, the tasks it handed on.
-  Answer questions agents asked you, cancel a task, or open the agent's conversation in its app. Finished tasks
-  can be archived one by one (right-click, ⌫, or Archive) or all at once (Archive Finished); Unarchive brings one back.
-  Archiving only hides a task: agents can still look it up by id.
-- **Settings…**: connect and disconnect apps (Apps); the prompt language, and where agentama's service, config and
-  log are (General).
+- **The panel** (click the icon): the desk in small: the agents with their lamps, what needs you, what is in
+  progress and what just finished (Archive All). Click a task to open it on the desk.
+- **The desk** (Open Desk): your agents as devices, each showing what it is on. Lines between them are the tasks
+  handed from one to another, moving while the task is worked on; lines from the capsule at the top are tasks to or
+  from you. Below: Needs you, In progress, Finished. Click a task and it opens in place: who sent it from which
+  conversation and project (git repository and branch of the folder each side works in), the answer, the tasks it
+  handed on. Answer questions agents asked you, cancel a task, or open the agent's conversation in its app.
+  Finished tasks can be archived one by one (right-click, ⌫, or Archive) or all at once (the capsule's menu);
+  Archived (same menu) lists them and Unarchive brings one back. Archiving only hides a task: agents can still look
+  it up by id. ←/→/↑/↓ move between tasks, Return opens one, Esc closes it.
+- **Settings**: connect and disconnect apps (Apps); the prompt language, and where agentama's
+  service, config and log are (General).
 - Notifications when an agent asks you something, when an app waits for your approval, and when an agent seems stuck.
 
 ## Configuration
@@ -133,7 +140,7 @@ A driver tells agentama how to deliver into one agent's conversation and how to 
 | `codex-desktop` | `codex queue --thread <id> --resume --message …` into an open Codex Desktop thread | `task_complete` / `turn_aborted` in `~/.codex/sessions/**/rollout-*-<id>.jsonl` | **experimental**: relies on Codex internals; verified with real Codex Desktop (codex-cli 0.173). The thread must be open in Codex Desktop: a queued message waits until it is, and you get a notification after `pickup_timeout_ms` (20 s) |
 | `antigravity` | `agentapi send-message <conversation id> …` into an Antigravity conversation (arrives as "Message from System") | conversation status RUNNING → IDLE via the running Antigravity's local API; final answer from the turn's last response | **experimental**: relies on Antigravity internals; verified with Antigravity 2.38 and 2.39. A new task's conversation opens in the Antigravity project or worktree its folder belongs to (otherwise without a workspace, the folder named in the text). It needs agentama's instructions (the `agentama` plugin's rules, written by Connect), or the model refuses system messages that ask for tool use. MCP: the desktop app reads `~/.gemini/config/mcp_config.json`; the first tool call needs your approval in the conversation |
 | `manual` | copies the task to the clipboard and notifies you to paste it | the agent answers with `reply` | universal fallback |
-| `human` | notification; you answer on the board | — | built in |
+| `human` | notification; you answer on the desk | — | built in |
 
 `exec` options: `command` (argv with `{prompt}` `{session}` `{mcp_url}` `{mcp_config}` `{agent}` tokens; the
 delivery goes to stdin unless `{prompt}` is used), `preset`, `args`, `cwd`, `timeout_minutes`.
@@ -184,6 +191,7 @@ npm run build
 npm test                # unit tests + end-to-end over HTTP/MCP with a simulated Codex and CLI agents
 app/build.sh            # the menu bar app
 open app/build/agentama.app --args --open board     # or settings, panel (the menu bar panel in a window), menu; --appearance dark
+open -n app/build/agentama.app --args --demo --open board   # made-up agents and tasks, every state on screen; changes nothing
 open -n app/build/agentama.app --args -hubURL http://127.0.0.1:7499 -language en   # a second copy against another instance
 ```
 

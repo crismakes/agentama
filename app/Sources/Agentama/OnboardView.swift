@@ -60,7 +60,8 @@ struct OnboardView: View {
                 }
             }
         }
-        .task { await load() }
+        // Again once the service answers: the window may have opened while it was still starting.
+        .task(id: model.connection == .connected) { await load() }
         .metalAlertDialog(
             t("断开 \(Labels.app(confirmDisconnect?.app ?? ""))？", "Disconnect \(Labels.app(confirmDisconnect?.app ?? ""))?"),
             message: t("会删掉 agentama 写进去的工具配置和说明，并移除这个 agent；它还没完成的任务会标记为失败。你自己的内容不受影响。",
@@ -89,36 +90,29 @@ struct OnboardView: View {
         }
     }
 
+    /// One app: its icon, what it is now in one sentence, and a key: Connect, or Disconnect… which asks first (it
+    /// removes what agentama wrote and fails the agent's open tasks). Not a switch: MetalUI's switch acts at once,
+    /// and "if the change needs confirming, it is not a switch" (AI.md).
     @ViewBuilder
     private func row(_ a: AppSetup) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            GroupRow(Labels.app(a.app), detail: detail(a)) {
-                AppIcon(app: a.app).opacity(a.installed ? 1 : 0.4)
-            } control: {
-                HStack(spacing: MetalSpace.s8) {
-                    if a.connected { MetalLED(a.live ? .live : .waiting, size: .small, gesture: a.live ? nil : .breathe) }
-                    if working.contains(a.app) {
-                        MetalSpinner(size: .small, label: t("处理中", "Working"), showDelay: 0)
-                    } else if a.connected {
-                        MetalButton(t("断开…", "Disconnect…"), size: .compact) { confirmDisconnect = a }
-                    } else if a.installed {
-                        MetalButton(t("接入", "Connect"), cap: .primary, size: .compact) { Task { await connect(a.app) } }
-                    }
-                }
+        GroupRow(Labels.app(a.app), detail: detail(a)) {
+            AppIcon(app: a.app).opacity(a.installed ? 1 : 0.4)
+        } control: {
+            if working.contains(a.app) {
+                MetalSpinner(size: .small, label: t("处理中", "Working"), showDelay: 0)
+            } else if a.connected {
+                MetalButton(t("断开…", "Disconnect…"), size: .compact) { confirmDisconnect = a }
+            } else if a.installed {
+                MetalButton(t("接入", "Connect"), icon: .plus, size: .compact) { Task { await connect(a.app) } }
             }
-            if a.connected && !a.todo.isEmpty {
-                VStack(alignment: .leading, spacing: MetalSpace.s4) {
-                    ForEach(a.todo, id: \.self) { code in
-                        Text(todoText(code, app: a.app)).metalType(MetalType.meta).ink(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if a.app == "codex", let id = a.agent {
-                        MetalButton(t("让 Codex 调用 agentama 时不再问我", "Let Codex call agentama without asking"), cap: .strip) { Task { await allowTools(id) } }
-                    }
-                }
-                .padding(.leading, MetalSettingsMetrics.rowPadX + 32 + MetalSpace.s12)
-                .padding(.trailing, MetalSettingsMetrics.rowPadX)
-                .padding(.bottom, MetalSettingsMetrics.rowPadY)
+        }
+        if a.app == "codex", a.connected, a.todo.contains("approve-first-call"), let id = a.agent {
+            GroupRule()
+            GroupRow(t("Codex 调用 agentama 时不再问我", "Codex calls agentama without asking"),
+                     detail: t("关掉 Codex 每次调用 agentama 前的确认框。", "Turns off Codex's prompt before each agentama call.")) {
+                Color.clear.frame(width: 32, height: 1)
+            } control: {
+                MetalButton(t("允许", "Allow"), icon: .check, size: .compact) { Task { await allowTools(id) } }
             }
         }
     }
@@ -131,13 +125,16 @@ struct OnboardView: View {
         }
     }
 
+    /// What it is now, then what is left to do, in one or two short sentences.
     private func detail(_ a: AppSetup) -> String {
-        if !a.installed { return t("没检测到", "Not found") }
+        if !a.installed { return t("没检测到这个应用。", "Not found on this Mac.") }
         if a.connected {
-            return a.live ? t("已接入", "Connected") : t("已接入，等它第一次调用 agentama", "Connected, waiting for its first agentama call")
+            let now = a.live ? t("已接入。", "Connected.") : t("已接入，等它第一次调用 agentama。", "Connected; waiting for its first agentama call.")
+            let todo = a.todo.filter { !(a.app == "codex" && $0 == "approve-first-call") }.map { todoText($0, app: a.app) }
+            return ([now] + todo).joined(separator: " ")
         }
-        if a.agent != nil { return t("没接完，再点一次接入", "Not finished; click Connect again") }
-        return a.running == true ? t("运行中", "Running") : t("已安装", "Installed")
+        if a.agent != nil { return t("没接完，再点一次接入。", "Not finished; click Connect again.") }
+        return a.running == true ? t("正在运行，还没接入。", "Running, not connected.") : t("已安装，还没接入。", "Installed, not connected.")
     }
 
     private func todoText(_ code: String, app: String) -> String {

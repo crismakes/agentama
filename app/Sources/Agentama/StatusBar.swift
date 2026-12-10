@@ -72,7 +72,7 @@ final class StatusBarController: NSObject, NSWindowDelegate {
     }
 
     private func show() {
-        let host = NSHostingController(rootView: PanelChrome().environmentObject(model))
+        let host = NSHostingController(rootView: HostedScene(PanelChrome().environmentObject(model)))
         host.sizingOptions = [.preferredContentSize]
         let p = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.contentViewController = host

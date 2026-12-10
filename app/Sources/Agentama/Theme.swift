@@ -191,23 +191,27 @@ struct Waiting: View {
 
 // ───────────────────────── status
 
-/// An agent's lamp: amber when its app waits for you, blue breathing while it works, green when ready.
+/// An agent's lamp, after MetalUI's LED table: red (blinking twice) when its app waits for your approval, amber
+/// breathing while it works, green when ready, off otherwise.
 struct AgentLamp {
     let kind: MetalLEDKind
     let gesture: MetalLampGesture?
+    /// The lamp's meaning in words: a lamp is never alone (MetalUI LED rule).
+    let words: String
 
+    /// MetalUI's lamp table: green on, amber in progress, red stopped and needing you, off idle.
     init(_ a: AgentInfo) {
-        if a.attention != nil { (kind, gesture) = (.waiting, .breathe) }
+        if a.attention != nil { (kind, gesture, words) = (.failed, .blink2, t("等你处理", "Needs you")) }
         else {
             switch a.status {
-            case "busy": (kind, gesture) = (.link, .breathe)
-            case "idle", "listening": (kind, gesture) = (.live, nil)
-            default: (kind, gesture) = (.off, nil)
+            case "busy": (kind, gesture, words) = (.waiting, .breathe, t("在做", "Working"))
+            case "idle", "listening": (kind, gesture, words) = (.live, .steady, t("在线", "Ready"))
+            default: (kind, gesture, words) = (.off, .steady, Labels.status(a.status))
             }
         }
     }
 
-    var led: some View { MetalLED(kind, size: .small, gesture: gesture) }
+    var led: some View { MetalLED(kind, size: .small, gesture: gesture ?? .steady) }
 }
 
 /// How a task's status looks: a glyph and a tint for rows, a lamp for its badge.
@@ -217,16 +221,20 @@ struct TaskLook {
     let lamp: MetalLEDKind
     let gesture: MetalLampGesture?
 
+    /// Lamps follow MetalUI's table: amber breathes while a task is out, red when it waits for you or failed,
+    /// green once it is done, off while queued or canceled.
     init(_ task: TaskInfo) {
         switch task.status {
         case "queued": (icon, tint, lamp, gesture) = (.clock, nil, .off, nil)
-        case "working" where task.toAgent == "human": (icon, tint, lamp, gesture) = (.bell, Tint.orange, .waiting, .breathe)
-        case "working": (icon, tint, lamp, gesture) = (.synced, Tint.blue, .link, .breathe)
+        case "working" where task.toAgent == "human": (icon, tint, lamp, gesture) = (.bell, Tint.orange, .waiting, .steady)
+        case "working": (icon, tint, lamp, gesture) = (.synced, Tint.orange, .waiting, .breathe)
         case "done": (icon, tint, lamp, gesture) = (.check, Tint.green, .live, nil)
         case "failed": (icon, tint, lamp, gesture) = (.warning, Tint.red, .failed, nil)
         default: (icon, tint, lamp, gesture) = (.close, nil, .off, nil)
         }
     }
+
+    var led: some View { MetalLED(lamp, size: .small, gesture: gesture ?? .steady) }
 
     /// The row glyph, tinted (or in quiet ink when the status has no color).
     var glyph: some View { TaskGlyph(look: self) }
@@ -263,4 +271,56 @@ struct ErrorDialog: ViewModifier {
 
 extension View {
     func errorDialog(_ message: Binding<String?>) -> some View { modifier(ErrorDialog(message: message)) }
+}
+
+// ───────────────────────── hosting
+
+/// Views that AppKit hosts (the board, settings, the menu bar panel) are in no SwiftUI scene, so their
+/// `scenePhase` reads `.background`, and MetalUI pauses its running animations there (the connectors' current
+/// stood still). This gives them their window's: active while any of it is on screen, background while hidden.
+struct HostedScene<Content: View>: View {
+    let content: Content
+    @State private var phase: ScenePhase = .active
+
+    init(_ content: Content) { self.content = content }
+
+    var body: some View {
+        content
+            .environment(\.scenePhase, phase)
+            .background(WindowVisibility { visible in phase = visible ? .active : .background })
+    }
+}
+
+/// Reports whether the window holding it can be seen (`NSWindow.occlusionState`).
+private struct WindowVisibility: NSViewRepresentable {
+    let changed: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe(changed: changed) }
+    func updateNSView(_ view: Probe, context: Context) { view.changed = changed }
+
+    final class Probe: NSView {
+        var changed: (Bool) -> Void
+        private var token: NSObjectProtocol?
+
+        init(changed: @escaping (Bool) -> Void) {
+            self.changed = changed
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let token { NotificationCenter.default.removeObserver(token) }
+            token = nil
+            guard let window else { return }
+            token = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
+                                                           object: window, queue: .main) { [weak self] note in
+                guard let w = note.object as? NSWindow else { return }
+                self?.changed(w.occlusionState.contains(.visible))
+            }
+            changed(window.occlusionState.contains(.visible) || !window.isVisible)
+        }
+
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    }
 }

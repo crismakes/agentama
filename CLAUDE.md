@@ -82,11 +82,26 @@ bar app shows the board and notifies the human.
 - `src/cli/index.ts` — `agentama` CLI (alias `tama`); `templates/agent.md` (`agent.zh.md`) — the instruction block every agent gets
 - `app/` — SwiftUI menu bar app (macOS 14+) drawn with MetalUI (decided 2026-12-10, replacing "the Mac's own
   patterns" of 2026-12-08: the owner liked https://metalui.dev, "Soft Hardware"; colorway follows light/dark mode).
-  AppKit shell, SwiftUI inside: an `NSStatusItem` with a MetalUI glyph and a borderless panel that draws its own
-  frosted surface (`StatusBar.swift`; agent lamps, needs you / in progress / recently finished), a board window
-  (filters and agents · task list plate · task detail plate with reply and cancel; ↑/↓ and ⌫ in the list) and a
-  settings window (Apps: one-click connect with the apps' own icons, agents added by hand behind a sheet; General:
-  prompt language, service status, config, log), both `NSWindow`s with a hidden title bar (`AgentamaApp.swift`).
+  Laid out by MetalUI's own ideas, not just its controls (owner, 2026-12-10: "用它的设计理念，甚至可以重新设计ui布局";
+  chose the desk layout), following its `AI.md` rules: the board is a **desk** (`DeskView.swift`): agents are devices
+  (app icon, name, a glass screen with lamp + words and what it is on), open hand-offs are connectors between them
+  (moving where a task is working, amber when an agent asks you, from the top **island**, which stands for you),
+  below three **lenses** (needs you · in progress · finished; live queries, nothing is dragged into them). The island
+  is the place's one object on top (name, one fact, lamp; its menu: desk / archived, archive finished, settings).
+  A task opens as its row morphing into a plate over the desk (ONE-SHAPE, `withMetalMorph`; Esc closes), no side
+  detail pane. Archived is a second place from the island's menu. Lamps follow AI.md's LED table: green ready/done,
+  amber working or a question for you (breathing only while something moves), red when an app waits for your
+  approval or a task failed, never colour alone.
+  AppKit shell: an `NSStatusItem` whose glyph is rendered through SwiftUI (AppKit cannot load MetalUI's symbols) and
+  a borderless panel drawing its own surface (`StatusBar.swift`): the desk in small (the island capsule, agents as
+  tiles, needs you / in progress / just finished rows, an icon toolbar). Settings (`ConnectView.swift`,
+  `OnboardView.swift`): Apps with Connect / Disconnect… keys per app (not
+  switches: AI.md says a change that needs confirming is not a switch), General on `MetalSettings`. Windows are
+  `NSWindow`s with a hidden title bar (`AgentamaApp.swift`). Fixed positions, no dragging: agentama is for a glance.
+  AppKit-hosted SwiftUI is in no scene, so `scenePhase` reads `.background` and MetalUI pauses its running
+  animations there (connector current, breathing lamps, spinners stood still): every host wraps its root in
+  `HostedScene` (`Theme.swift`), active while the window is on screen. Connector labels are drawn by us a third of
+  the way from the sender, as MetalUI's recipe draws them, because lines crossing at their middles hid each other's.
   `Theme.swift` has what MetalUI's Swift port lacks (one-line field, row groups, code box; its sidebar, split pane,
   sheet and textarea are still placeholders there). Native notifications from SSE. Starts
   `agentama serve --no-notify` if nothing answers; `app/build.sh` makes `build/agentama.app` (ad-hoc signed).
@@ -96,7 +111,8 @@ bar app shows the board and notifies the human.
   `build.sh` copies the resource bundle there and compiles MetalUI's icon catalog with `actool` (Xcode), which
   `swift build` alone does not. Drop the patch once upstream fixes both.
   Dev flags: `--open board|settings|panel|menu` (panel = the menu bar panel in a window, menu = the real panel),
-  `--task <id>`, `--appearance light|dark`. zh when the system prefers Chinese, en otherwise.
+  `--task <id>`, `--tab general`, `--appearance light|dark`, `--demo` (made-up agents and tasks, no service; for
+  screenshots: `docs/*.png` were taken with `-AppleLanguages '(en)' --demo`). zh when the system prefers Chinese.
 - `test/` — unit tests with fake drivers; e2e over HTTP/MCP with simulated Codex rollout and CLI agents
 
 ## Commands

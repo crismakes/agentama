@@ -65,6 +65,11 @@ final class AppModel: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        if DemoState.isOn {
+            state = DemoState.make()
+            connection = .connected
+            return
+        }
         notifier.setUp()
         Task { await self.run() }
     }
@@ -137,6 +142,7 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() async {
+        if DemoState.isOn { return }
         if let s = try? await client.state() { state = s }
         if let a = try? await client.archivedTasks() { archived = a }
     }
@@ -153,10 +159,12 @@ final class AppModel: ObservableObject {
 
     // ── actions
 
-    func perform(_ work: @escaping () async throws -> Void) {
+    /// Runs a request; `done` only once it went through.
+    func perform(_ work: @escaping () async throws -> Void, done: (() -> Void)? = nil) {
         Task {
             do {
                 try await work()
+                done?()
                 lastError = nil
                 await refresh()
             } catch {
