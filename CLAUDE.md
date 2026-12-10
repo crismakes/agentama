@@ -182,6 +182,17 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
   attach one, but `send-message` into such an empty conversation was silently dropped, and posting as the user is
   for sidecars only, so the driver does not use it. Each new conversation asks again before its first agentama
   tool call.
+- New conversations with a workspace (verified 2026-12-10, Antigravity 2.39.0): Antigravity groups conversations in
+  projects (`ListProjects` → ids, `ReadProject {id}` → root `projectResources` and `environments`, each a worktree
+  under `~/.gemini/antigravity/worktrees/<project>/`, one per conversation by default; also in
+  `~/.gemini/config/projects/*.json`). `POST /product.v1.ConversationService/CreateConversation {projectId,
+  environmentId?, title, prompt: [{text}]}` (`prompt` is repeated `jetski.product.v1.Content`; a string or a single
+  object is refused) opens one there with that workspace and runs the prompt as its first USER_INPUT, like
+  `agentapi new-conversation`; `send-message` works in it afterwards. Response `{conversation: {id, …}}`;
+  `DeleteConversation {conversationId}`. StartCascade with `projectEnvConfig {projectId, environmentId}` also attaches
+  the workspace but still drops `send-message` into the empty conversation. The driver uses CreateConversation when
+  the task's folder is a project root, an environment, or inside one; otherwise, or if it fails, `new-conversation`.
+  `agentapi --profile` is a customization bundle (rules, skills, MCP, plugins), not a workspace.
 
 ## Next steps
 

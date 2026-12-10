@@ -6,7 +6,7 @@ import { TEXTS } from "../lang.js";
 import type { DriverContext, DriverFactory, NewConversation, TurnResult } from "./types.js";
 
 /**
- * EXPERIMENTAL. Drives a conversation in the Antigravity desktop app (verified with Antigravity 2.38.0).
+ * EXPERIMENTAL. Drives a conversation in the Antigravity desktop app (verified with Antigravity 2.38.0 and 2.39.0).
  *
  * - send: `agentapi send-message <conversation_id> <text>` — Antigravity's own agent-to-agent messaging. The
  *   conversation receives it as "Message from System" and starts a turn right away. (`--as-user` is reserved
@@ -21,10 +21,15 @@ import type { DriverContext, DriverFactory, NewConversation, TurnResult } from "
  * - a turn waiting for the user to approve a tool call (e.g. an MCP tool) stays RUNNING, with a step in
  *   CORTEX_STEP_STATUS_WAITING carrying `requestedInteraction`: the driver notifies the human once per step.
  *
- * - new conversation: `agentapi new-conversation <text>` opens one and starts its turn (the text arrives as the
- *   conversation's first user message). It cannot attach a workspace folder, so the folder is named in the text.
- *   (The Connect API's StartCascade can attach one, but a conversation started that way ignored
- *   `send-message`, and posting as the user is reserved for Antigravity's own sidecars.) Verified 2026-12-07.
+ * - new conversation in a folder Antigravity knows (2.39, verified 2026-12-10): Antigravity groups conversations in
+ *   projects (a root folder) with environments (worktrees, one per conversation by default). The folder is looked up
+ *   there (`ListProjects`, `ReadProject`) and the conversation opened with `product.v1.ConversationService/
+ *   CreateConversation {projectId, environmentId?, title, prompt: [{text}]}`: the app's own way, with the workspace attached
+ *   and the prompt as its first user message, like `agentapi new-conversation`. `send-message` works in it after.
+ * - otherwise (no folder, a folder in no project, or that call failing): `agentapi new-conversation <text>`. It
+ *   cannot attach a workspace, so the folder is named in the text. (StartCascade can attach one, but a conversation
+ *   started empty that way ignores `send-message`, also in 2.39; posting as the user into an existing conversation
+ *   is reserved for Antigravity's own sidecars.)
  *
  * Both agentapi and the Connect API are Antigravity internals and may change between versions.
  * Options: session (conversation id, required), app_data_dir (default ~/.gemini/antigravity),
@@ -109,12 +114,58 @@ export function turnResult(steps: Step[], reason?: string): TurnResult {
   return { output };
 }
 
+/** Where a folder lives in Antigravity: a project, and the environment (worktree) when the folder is one. */
+export interface ProjectPlace {
+  projectId: string;
+  environmentId?: string;
+  /** The folder Antigravity will attach: the project's root or the environment's. */
+  root: string;
+}
+
+/** A project as `ReadProject` returns it (only what agentama reads). */
+export interface ProjectRecord {
+  id?: string;
+  projectResources?: { resources?: { folderUri?: string; gitFolder?: { folderUri?: string } }[] };
+  environments?: { environments?: { id?: string; resources?: { resources?: { folderUri?: string }[] } }[] };
+}
+
+const uriPath = (u: string) => decodeURIComponent(u.replace(/^file:\/\//, "")).replace(/\/+$/, "");
+
+/**
+ * The project (and environment) whose folder is `folder` or contains it; the most specific one wins. Pure.
+ * An environment is a worktree of its own, so a folder inside one opens there, not at the project's root.
+ */
+export function projectPlace(projects: ProjectRecord[], folder: string): ProjectPlace | undefined {
+  const target = folder.replace(/\/+$/, "");
+  const inside = (root: string) => target === root || target.startsWith(root + "/");
+  let best: ProjectPlace | undefined;
+  const consider = (p: ProjectPlace) => {
+    if (inside(p.root) && (!best || p.root.length > best.root.length)) best = p;
+  };
+  for (const p of projects) {
+    if (!p.id) continue;
+    for (const r of p.projectResources?.resources ?? []) {
+      const u = r.gitFolder?.folderUri ?? r.folderUri;
+      if (u) consider({ projectId: p.id, root: uriPath(u) });
+    }
+    for (const e of p.environments?.environments ?? []) {
+      if (!e.id) continue;
+      for (const r of e.resources?.resources ?? []) if (r.folderUri) consider({ projectId: p.id, environmentId: e.id, root: uriPath(r.folderUri) });
+    }
+  }
+  return best;
+}
+
 export interface AntigravityApi {
   snapshot(conversationId: string): Promise<Snapshot | undefined>;
   steps(conversationId: string, offset: number): Promise<Step[]>;
   send(conversationId: string, text: string): Promise<void>;
   /** Open a conversation whose first turn is `text`; returns its id. */
   newConversation(text: string, title: string): Promise<string>;
+  /** Where a folder lives in Antigravity's projects, if it does. */
+  placeOf?(folder: string): Promise<ProjectPlace | undefined>;
+  /** Open a conversation in a project (and environment), its first turn `text`; returns its id. */
+  newConversationIn?(place: ProjectPlace, text: string, title: string): Promise<string>;
   /** The workspace folder of a conversation, if it has one. */
   folderOf(conversationId: string): Promise<string | undefined>;
   /** Top-level conversations with a turn running now, most recently changed first. */
@@ -217,12 +268,14 @@ export function createRpc(
     if (!server) throw new Error(`Antigravity is not running (no live discovery file in ${join(appDataDir, "daemon")})`);
     return server;
   };
+  /** `method` is a LanguageServerService method, or `<package.Service>/<Method>` for another service. */
   const rpc = async (method: string, body: unknown): Promise<any> => {
+    const path = method.includes("/") ? method : `exa.language_server_pb.LanguageServerService/${method}`;
     for (const refresh of [false, true]) {
       const s = getServer(refresh);
       let res: Response;
       try {
-        res = await fetch(`http://${s.address}/exa.language_server_pb.LanguageServerService/${method}`, {
+        res = await fetch(`http://${s.address}/${path}`, {
           method: "POST",
           headers: { "content-type": "application/json", "x-antigravity-csrf-token": s.token },
           body: JSON.stringify(body),
@@ -298,6 +351,25 @@ export function realApi(cfg: { appDataDir: string; agentapi: string[] }): Antigr
         }
       })();
       if (!id) throw new Error("agentapi new-conversation did not return a conversation id");
+      return String(id);
+    },
+    async placeOf(folder) {
+      const ids: string[] = (await rpc("ListProjects", {}))?.projectIds ?? [];
+      const projects = await Promise.all(
+        ids.filter((id) => id !== "outside-of-project").map((id) => rpc("ReadProject", { id }).then((r) => r?.project as ProjectRecord)),
+      );
+      return projectPlace(projects.filter(Boolean), folder);
+    },
+    async newConversationIn(place, text, title) {
+      const r = await rpc("product.v1.ConversationService/CreateConversation", {
+        projectId: place.projectId,
+        ...(place.environmentId ? { environmentId: place.environmentId } : {}),
+        title,
+        prompt: [{ text }], // repeated jetski.product.v1.Content (text or media)
+      });
+      const c = r?.conversation ?? {};
+      const id = c.id ?? c.conversationId ?? c.metadata?.rootConversationId;
+      if (!id) throw new Error("CreateConversation did not return a conversation id");
       return String(id);
     },
     async folderOf(id) {
@@ -423,9 +495,26 @@ export function createAntigravityDriver(ctx: DriverContext, api: AntigravityApi)
       return (await api.running?.()) ?? [];
     },
     async openConversation({ text, intro, folder, title, lang }: NewConversation) {
-      const where = folder ? `\n\n${TEXTS[lang ?? "en"].workIn(folder)}` : "";
-      const id = await api.newConversation(`${intro}${where}\n\n${text}`.trim(), title);
-      ctx.log(`opened conversation ${id}`);
+      const tx = TEXTS[lang ?? "en"];
+      let id: string | undefined;
+      // In the project (and worktree) the folder belongs to, so the conversation has it as its workspace.
+      if (folder && api.placeOf && api.newConversationIn) {
+        try {
+          const place = await api.placeOf(folder);
+          if (place) {
+            const sub = place.root === folder.replace(/\/+$/, "") ? "" : `\n\n${tx.workInside(folder)}`;
+            id = await api.newConversationIn(place, `${intro}${sub}\n\n${text}`.trim(), title);
+            ctx.log(`opened conversation ${id} in ${place.root}`);
+          }
+        } catch (e) {
+          ctx.log(`could not open a conversation in ${folder}'s project (${(e as Error).message}); opening one without a workspace`);
+        }
+      }
+      if (!id) {
+        const where = folder ? `\n\n${tx.workIn(folder)}` : "";
+        id = await api.newConversation(`${intro}${where}\n\n${text}`.trim(), title);
+        ctx.log(`opened conversation ${id}`);
+      }
       tracker = StatusTracker.fresh();
       watching = id;
       asked.clear();

@@ -36,6 +36,8 @@ export interface Texts {
   // ── new conversations
   codexBootstrap: string;
   workIn(folder: string): string;
+  /** The folder is inside the conversation's workspace. */
+  workInside(folder: string): string;
   // ── instruction block (templates/agent[.<lang>].md)
   deliveryNotes: Record<string, string>;
   waitNote: string;
@@ -106,6 +108,7 @@ const en: Texts = {
   couldNotOpen: (a, e) => `Could not open a new conversation of ${a}: ${e}`,
   codexBootstrap: "agentama opened this conversation for one task, which comes in the next message. For now, reply with just: ready",
   workIn: (f) => `Work in ${f}. It is not attached to this conversation as a workspace: use that path, and cd there for commands.`,
+  workInside: (f) => `Work in ${f}.`,
   deliveryNotes: {
     // Antigravity's model refuses unexplained system messages that ask for tool use.
     antigravity:
@@ -192,6 +195,7 @@ const zh: Texts = {
   couldNotOpen: (a, e) => `无法为 ${a} 打开新对话：${e}`,
   codexBootstrap: "agentama 为一个任务打开了这个对话，任务在下一条消息里。现在只需回复：ready",
   workIn: (f) => `在 ${f} 里工作。这个文件夹没有作为工作区附加到本对话：请使用这个路径，执行命令前先 cd 过去。`,
+  workInside: (f) => `在 ${f} 里工作。`,
   deliveryNotes: {
     antigravity:
       "在 Antigravity 里它们显示为“Message from System”（agentama 用 `agentapi send-message` 投递）。" +

@@ -8,9 +8,11 @@ import {
   createRpc,
   discoverServer,
   pendingApproval,
+  projectPlace,
   StatusTracker,
   turnResult,
   type AntigravityApi,
+  type ProjectRecord,
   type Snapshot,
   type Step,
 } from "../src/drivers/antigravity.js";
@@ -196,6 +198,93 @@ describe("antigravity driver, new conversation", () => {
     expect(session).toBe("conv-2");
     expect(opened[0]).toMatch(/^agentama #4 x \| ## agentama\n\nWork in \/work\/app\. .*\n\n\[agentama\] Task #4$/s);
     expect(events).toEqual(["started", 'completed {"output":"SENT-OK"}']);
+  });
+});
+
+// The shape of a real ReadProject result (Antigravity 2.39.0), reduced.
+const SEVEN: ProjectRecord = {
+  id: "p-seven",
+  projectResources: { resources: [{ gitFolder: { folderUri: "file:///Users/me/Projects/seven" } }] },
+  environments: {
+    environments: [
+      { id: "env-hello", resources: { resources: [{ folderUri: "file:///Users/me/.gemini/antigravity/worktrees/seven/say_hello_world" }] } },
+      { id: "env-perf", resources: { resources: [{ folderUri: "file:///Users/me/.gemini/antigravity/worktrees/seven/perf%20work" }] } },
+    ],
+  },
+};
+
+describe("antigravity projects", () => {
+  it("finds the project and the environment (worktree) a folder belongs to", () => {
+    expect(projectPlace([SEVEN], "/Users/me/Projects/seven")).toEqual({ projectId: "p-seven", root: "/Users/me/Projects/seven" });
+    expect(projectPlace([SEVEN], "/Users/me/Projects/seven/Sources/")).toEqual({ projectId: "p-seven", root: "/Users/me/Projects/seven" });
+    expect(projectPlace([SEVEN], "/Users/me/.gemini/antigravity/worktrees/seven/say_hello_world")).toEqual({
+      projectId: "p-seven",
+      environmentId: "env-hello",
+      root: "/Users/me/.gemini/antigravity/worktrees/seven/say_hello_world",
+    });
+    expect(projectPlace([SEVEN], "/Users/me/.gemini/antigravity/worktrees/seven/perf work")?.environmentId).toBe("env-perf");
+    expect(projectPlace([SEVEN], "/Users/me/Projects/seven-other")).toBeUndefined();
+    expect(projectPlace([SEVEN], "/elsewhere")).toBeUndefined();
+  });
+
+  function newConversationSetup(api: Partial<AntigravityApi>) {
+    let session = "conv-1";
+    const logs: string[] = [];
+    const opened: string[] = [];
+    const full: AntigravityApi = {
+      snapshot: async () => snap("IDLE", 0),
+      steps: async () => [],
+      send: async () => {},
+      newConversation: async (text, title) => {
+        opened.push(`plain | ${title} | ${text}`);
+        return "conv-plain";
+      },
+      folderOf: async () => undefined,
+      ...api,
+    };
+    const ctx = {
+      agentId: "review",
+      config: { driver: "antigravity", session: "conv-1" },
+      getSession: () => session,
+      setSession: (s: string) => (session = s),
+      turnStarted: () => {},
+      turnCompleted: () => {},
+      log: (m: string) => logs.push(m),
+    } as unknown as DriverContext;
+    return { d: createAntigravityDriver(ctx, full), opened, logs, session: () => session };
+  }
+
+  it("opens a new conversation in the folder's project and worktree, with no note about a missing workspace", async () => {
+    const t = newConversationSetup({
+      placeOf: async (f) => projectPlace([SEVEN], f),
+      newConversationIn: async (place, text, title) => {
+        t.opened.push(`${place.projectId}/${place.environmentId ?? "-"} | ${title} | ${text}`);
+        return "conv-new";
+      },
+    });
+    await t.d.openConversation({ text: "[agentama] Task #5", intro: "## agentama", folder: "/Users/me/.gemini/antigravity/worktrees/seven/say_hello_world", title: "agentama #5" });
+    expect(t.session()).toBe("conv-new");
+    expect(t.opened).toEqual(["p-seven/env-hello | agentama #5 | ## agentama\n\n[agentama] Task #5"]);
+
+    // A folder inside the project: the project root is attached, the folder named.
+    await t.d.openConversation({ text: "T", intro: "I", folder: "/Users/me/Projects/seven/Sources", title: "x", lang: "zh" });
+    expect(t.opened[1]).toBe("p-seven/- | x | I\n\n在 /Users/me/Projects/seven/Sources 里工作。\n\nT");
+  });
+
+  it("falls back to a conversation without a workspace when the folder is in no project or the call fails", async () => {
+    const t = newConversationSetup({
+      placeOf: async (f) => projectPlace([SEVEN], f),
+      newConversationIn: async () => {
+        throw new Error("CreateConversation: HTTP 404");
+      },
+    });
+    await t.d.openConversation({ text: "T", intro: "I", folder: "/elsewhere", title: "a" });
+    await t.d.openConversation({ text: "T", intro: "I", folder: "/Users/me/Projects/seven", title: "b" });
+    expect(t.opened).toHaveLength(2);
+    expect(t.opened[0]).toMatch(/^plain \| a \| I\n\nWork in \/elsewhere\. It is not attached/);
+    expect(t.opened[1]).toMatch(/^plain \| b \| I\n\nWork in \/Users\/me\/Projects\/seven\. It is not attached/);
+    expect(t.logs.some((l) => l.includes("CreateConversation: HTTP 404"))).toBe(true);
+    expect(t.session()).toBe("conv-plain");
   });
 });
 
