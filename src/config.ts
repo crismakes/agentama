@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import YAML from "yaml";
+import { type Lang, parseLang } from "./lang.js";
 
 export interface AgentConfig {
   /** Driver id: exec | codex-desktop | antigravity | manual | pull | human */
@@ -29,6 +30,8 @@ export interface HubConfig {
   staleAfterMinutes: number;
   /** Seconds a pull-driver agent may leave a delivery waiting before the human is notified. */
   pullNotifyAfterSeconds: number;
+  /** The language agentama writes to agents in, and asks them to write tasks and replies in (`language:`, default en). */
+  language: Lang;
   agents: Record<string, AgentConfig>;
   dataDir: string;
   /** Where versions before the rename kept the database (`<data dir>/hub.db`), when no data_dir is set: `.agent-hub`. */
@@ -126,6 +129,7 @@ export function normalizeConfig(raw: any, configPath?: string): HubConfig {
     maxTaskDepth: Number(raw.max_task_depth ?? 6),
     staleAfterMinutes: Number(raw.stale_after_minutes ?? 30),
     pullNotifyAfterSeconds: Number(raw.pull_notify_after_seconds ?? 60),
+    language: parseLang(raw.language),
     agents,
     dataDir,
     legacyDataDir,

@@ -16,9 +16,28 @@ struct SettingsView: View {
 
 struct GeneralSettings: View {
     @EnvironmentObject var model: AppModel
+    @State private var languageNote: String?
+    @State private var languageError: String?
 
     var body: some View {
         Form {
+            Section {
+                Picker(t("提示词语言", "Prompt language"), selection: Binding(get: { model.state.language ?? "en" }, set: setLanguage)) {
+                    Text("English").tag("en")
+                    Text("中文").tag("zh")
+                }
+                .disabled(model.connection != .connected)
+            } header: {
+                Text(t("Agent 之间", "Between agents"))
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(t("agentama 发给 agent 的说明和消息用这个语言，agent 之间的任务和回复也会用它写。",
+                           "agentama writes its instructions and messages to agents in this language, and agents write their tasks and replies to each other in it."))
+                    if let languageError { Text(languageError).foregroundStyle(.red) }
+                    else if let languageNote { Text(languageNote) }
+                }
+                .font(.footnote).foregroundStyle(.secondary)
+            }
             Section(t("后台服务", "Background service")) {
                 LabeledContent(t("状态", "Status")) {
                     switch model.connection {
@@ -48,6 +67,24 @@ struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func setLanguage(_ language: String) {
+        guard language != (model.state.language ?? "en") else { return }
+        let before = model.state.language
+        model.state.language = language
+        Task {
+            do {
+                let apps = try await model.client.setLanguage(language)
+                languageError = nil
+                languageNote = apps.isEmpty ? nil : t(
+                    "已更新 \(apps.map(Labels.app).joined(separator: "、")) 里的说明。已经打开的对话要重新开始才会读到新说明。",
+                    "Updated the instructions in \(apps.map(Labels.app).joined(separator: ", ")). Conversations already open read them again only when restarted.")
+            } catch {
+                model.state.language = before
+                languageError = error.localizedDescription
+            }
+        }
     }
 
     private func reveal(_ path: String) {

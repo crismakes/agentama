@@ -2,6 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { TEXTS } from "../lang.js";
 import type { DriverContext, DriverFactory, NewConversation, TurnResult } from "./types.js";
 
 /**
@@ -421,10 +422,8 @@ export function createAntigravityDriver(ctx: DriverContext, api: AntigravityApi)
     async runningConversations() {
       return (await api.running?.()) ?? [];
     },
-    async openConversation({ text, intro, folder, title }: NewConversation) {
-      const where = folder
-        ? `\n\nWork in ${folder}. It is not attached to this conversation as a workspace: use that path, and cd there for commands.`
-        : "";
+    async openConversation({ text, intro, folder, title, lang }: NewConversation) {
+      const where = folder ? `\n\n${TEXTS[lang ?? "en"].workIn(folder)}` : "";
       const id = await api.newConversation(`${intro}${where}\n\n${text}`.trim(), title);
       ctx.log(`opened conversation ${id}`);
       tracker = StatusTracker.fresh();

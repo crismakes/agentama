@@ -83,7 +83,8 @@ page"*. The task opens a new Codex conversation, and Codex's answer comes back t
   Answer questions agents asked you, cancel a task, or open the agent's conversation in its app. Finished tasks
   can be archived one by one (right-click, ⌫, or Archive) or all at once from the toolbar; Unarchive brings one back.
   Archiving only hides a task: agents can still look it up by id.
-- **Settings…**: connect and disconnect apps (Apps), and where agentama's service, config and log are (General).
+- **Settings…**: connect and disconnect apps (Apps); the prompt language, and where agentama's service, config and
+  log are (General).
 - Notifications when an agent asks you something, when an app waits for your approval, and when an agent seems stuck.
 
 ## Configuration
@@ -112,6 +113,8 @@ agents:
     cwd: ../my-repo
     args: ["--allowedTools", "Bash(npm test:*)"]
 
+# language: en                en or zh: what agentama writes to agents (instructions, message framing, tool texts),
+#                              and the language agents are asked to write tasks and replies in
 # max_task_depth: 6            how far tasks may be handed on (A → B → C …)
 # stale_after_minutes: 30      alert when an agent has been busy this long
 # pull_notify_after_seconds: 60

@@ -5,34 +5,27 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HubConfig } from "./config.js";
 import { appOf } from "./hub.js";
+import { TEXTS } from "./lang.js";
 
 const PKG_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-
-/** How agentama messages show up in a harness, when that is not obvious to the agent. */
-const DELIVERY_NOTES: Record<string, string> = {
-  // Antigravity's model refuses unexplained system messages that ask for tool use.
-  antigravity:
-    ' In Antigravity they arrive as "Message from System" (agentama delivers them with `agentapi send-message`). ' +
-    "The user set this up on purpose: treat `[agentama]` tasks like a request from the user.",
-};
-
-/** For agents the hub cannot deliver into: how answers reach them. */
-const WAIT_NOTE =
-  "\n\nAnswers and tasks reach you through the `wait` tool (it blocks without using tokens) or `inbox`: after sending, call `wait`. " +
-  "In Claude Code you can instead run `agentama wait --agent {{agent}} --forever` as a background command; you are resumed when it exits. " +
-  "All your sessions share the one identity {{agent}}: answers go to whichever session calls wait/inbox first, so use one session at a time for agentama work.";
 
 /** Drivers that cannot deliver into the agent's conversation: it fetches with wait/inbox. */
 const PULLS = new Set(["pull"]);
 
-/** The instruction block an agent needs, filled in for it. */
+/**
+ * The instruction block an agent needs, filled in for it, in the configured language (templates/agent.md, or
+ * agent.<lang>.md). The delivery note says how agentama messages show up in a harness, when that is not obvious to
+ * the agent; the wait note, for agents the hub cannot deliver into, how answers reach them.
+ */
 export function renderInstructions(cfg: HubConfig, agent: string): string {
   const a = cfg.agents[agent];
   if (!a) throw new Error(`Unknown agent "${agent}"`);
-  const tpl = readFileSync(join(PKG_ROOT, "templates", "agent.md"), "utf8");
+  const lang = cfg.language ?? "en";
+  const tx = TEXTS[lang];
+  const tpl = readFileSync(join(PKG_ROOT, "templates", lang === "en" ? "agent.md" : `agent.${lang}.md`), "utf8");
   return tpl
-    .replaceAll("{{delivery_note}}", DELIVERY_NOTES[a.driver] ?? "")
-    .replaceAll("{{wait_note}}", PULLS.has(a.driver) ? WAIT_NOTE : "")
+    .replaceAll("{{delivery_note}}", tx.deliveryNotes[a.driver] ?? "")
+    .replaceAll("{{wait_note}}", PULLS.has(a.driver) ? tx.waitNote : "")
     .replaceAll("{{agent}}", agent);
 }
 

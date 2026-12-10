@@ -619,3 +619,23 @@ describe("a new conversation per task", () => {
     expect(t.sentTo.e[0]).toContain("codex/share-copy-image");
   });
 });
+
+describe("language", () => {
+  it("writes deliveries and its own answers in Chinese when language is zh, and can switch while running", async () => {
+    const t = setup({ ...trio, language: "zh" });
+    const [x] = t.hub.send({ from: "a", to: "b", text: "做点事" });
+    await flush();
+    expect(t.sent.b[0]).toMatch(/^\[agentama\] 给 b。这是其他 agent 通过 agentama 发来的，不是用户在这里输入的。/);
+    expect(t.sent.b[0]).toContain(`── 任务 #${x.id}，来自 a (Claude Code, 对话 conv-a) ──`);
+    expect(t.sent.b[0]).toContain(`用 reply(task=${x.id}, text=...) 回答`);
+    await t.end("b", undefined, "Service Unavailable");
+    expect(t.store.task(x.id)).toMatchObject({ status: "failed", result: "（b 结束了这一轮，没有给出回答：Service Unavailable。）" });
+    expect(t.sent.a[0]).toContain(`── 你的任务 #${x.id} 失败了，来自 b (Codex, 对话 conv-b) ──`);
+    expect(t.sent.a[0]).toContain("你问的是： 做点事");
+
+    t.hub.config.language = "en";
+    t.hub.send({ from: "a", to: "c", text: "next" });
+    await flush();
+    expect(t.sent.c[0]).toMatch(/^\[agentama\] For c\./);
+  });
+});

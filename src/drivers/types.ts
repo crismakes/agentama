@@ -1,4 +1,5 @@
 import type { AgentConfig } from "../config.js";
+import type { Lang } from "../lang.js";
 
 export interface DriverCapabilities {
   /** The hub can deliver a message into the agent's session on its own. */
@@ -40,6 +41,8 @@ export interface NewConversation {
   folder?: string;
   /** A short title for the conversation. */
   title: string;
+  /** The language agentama writes to agents in (default en). */
+  lang?: Lang;
 }
 
 export interface Driver {

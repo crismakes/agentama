@@ -65,8 +65,10 @@ struct HubState: Codable {
     var tasks: [TaskInfo]
     var hubUrl: String?
     var configPath: String?
+    /// The language agentama writes to agents in: "en" or "zh".
+    var language: String?
 
-    static let empty = HubState(agents: [], tasks: [], hubUrl: nil, configPath: nil)
+    static let empty = HubState(agents: [], tasks: [], hubUrl: nil, configPath: nil, language: nil)
 }
 
 /// One server-sent event from `/api/events`. `agent` is an object for agent updates and an id elsewhere.

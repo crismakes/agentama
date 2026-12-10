@@ -52,6 +52,11 @@ bar app shows the board and notifies the human.
 - **Archive, not delete (decided 2026-12-09).** Finished tasks can be archived (`archived_at`; board, panel's Clear
   All, `agentama archive`): gone from the board and the panel, still in the database, so `tasks(id)` and parent/child
   links keep working and unseen results are still delivered. Open tasks must be canceled first.
+- **Prompt language (decided 2026-12-09):** `language: en | zh` (app: Settings → General) sets what agentama itself
+  writes to agents: the instruction block (`templates/agent.md` / `agent.zh.md`), delivery framing, the answers it
+  writes itself, MCP tool texts, the first message of a new conversation (all in `src/lang.ts`). The instructions
+  and `whoami` also ask agents to write tasks and replies in it. Switching rewrites the instruction blocks already
+  installed in the apps (`PUT /api/settings`); open conversations keep the block they read. Error messages stay English.
 - **Each task records where both sides work (decided 2026-12-09):** `from_folder` at send, `to_folder` once
   delivered; the app shows the git project and branch (`src/places.ts`, cached a minute). Codex: the thread's `cwd`;
   Antigravity: the conversation's workspace, else the folder agentama opened it in, else what earlier tasks there saw;
@@ -66,6 +71,7 @@ bar app shows the board and notifies the human.
 - `src/drivers/` — `pull`, `exec` (preset `claude-code`), `codex-desktop`, `antigravity` (both experimental), `manual`, `human`
 - `src/server.ts` — HTTP: `/mcp`, `/api/*` (state, tasks, agents, setup, connect, install-mcp), SSE `/api/events`;
   `src/mcp.ts` — MCP tools `whoami send reply tasks inbox wait`
+- `src/lang.ts` — every text agentama writes to agents, in en and zh
 - `src/connect.ts` — per-agent setup steps (MCP command or config entry, instructions), `installMcp` for Codex and
   Antigravity; shared by `agentama connect` and the app
 - `src/onboard.ts` — one-click setup per app (`/api/setup/onboard[/:app]`): agent, user-wide MCP entry, instructions
@@ -73,7 +79,7 @@ bar app shows the board and notifies the human.
   (Antigravity loads plugins there; a plugin's `rules/AGENTS.md` is always on). Disconnect removes only those.
 - `src/discover.ts` — local, read-only probes for the setup window: installed apps, Codex threads (`state_*.sqlite`,
   fallback `session_index.jsonl`), Antigravity conversations (its local API)
-- `src/cli/index.ts` — `agentama` CLI (alias `tama`); `templates/agent.md` — the instruction block every agent gets
+- `src/cli/index.ts` — `agentama` CLI (alias `tama`); `templates/agent.md` (`agent.zh.md`) — the instruction block every agent gets
 - `app/` — SwiftUI menu bar app (`MenuBarExtra`, macOS 13+), following the Mac's own patterns (decided 2026-12-08):
   a narrow translucent panel (agent dots, needs you / in progress / recently finished, menu-style rows), a board
   window as a three-pane split view (filters and agents · task list · task detail with reply and cancel), a

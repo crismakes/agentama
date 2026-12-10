@@ -6,6 +6,7 @@ import { HUMAN, type AgentConfig, type HubConfig } from "./config.js";
 import type { Driver, DriverFactory, TurnResult } from "./drivers/types.js";
 import type { OsAdapter } from "./os.js";
 import { placeOf, recentClaudeCodeFolder } from "./places.js";
+import { TEXTS, type Texts } from "./lang.js";
 import { FINISHED, type Store, type Task } from "./store.js";
 
 /** Name used for things the hub itself does. Reserved. */
@@ -99,6 +100,11 @@ export class Hub extends EventEmitter {
     for (const [id, cfg] of Object.entries(config.agents)) this.agents.set(id, this.createRuntime(id, cfg));
   }
 
+  /** What agentama writes to agents, in the configured language (read on each use: the setting can change). */
+  get tx(): Texts {
+    return TEXTS[this.config.language ?? "en"];
+  }
+
   private createRuntime(id: string, cfg: AgentConfig): AgentRuntime {
     const factory = this.opts.drivers[cfg.driver];
     if (!factory) throw new HubError(`Agent "${id}" uses unknown driver "${cfg.driver}". Known: ${Object.keys(this.opts.drivers).join(", ")}`);
@@ -188,7 +194,7 @@ export class Hub extends EventEmitter {
     delete this.config.agents[id];
     this.store.clearAgentState(id);
     // Nobody is left to do its open tasks.
-    for (const t of this.store.tasksTo(id, "queued", "working")) this.finish(t, "failed", `${id} was removed from agentama.`, false);
+    for (const t of this.store.tasksTo(id, "queued", "working")) this.finish(t, "failed", this.tx.removed(id), false);
     this.emit("event", { type: "team" });
   }
 
@@ -243,7 +249,7 @@ export class Hub extends EventEmitter {
       const open = this.store.tasksTo(rt.id, "working");
       if (!open.length) continue;
       if (rt.config.driver === "exec") {
-        for (const t of open) this.finish(t, "failed", `agentama restarted while ${rt.id} was working on this; send it again.`, false);
+        for (const t of open) this.finish(t, "failed", this.tx.restarted(rt.id), false);
       } else {
         rt.recovering = true;
       }
@@ -453,7 +459,7 @@ export class Hub extends EventEmitter {
     const t = this.store.task(taskId);
     if (!t) throw new HubError(`Unknown task #${taskId}`);
     if (FINISHED.includes(t.status)) throw new HubError(`Task #${taskId} is already ${t.status}`);
-    return this.finish(t, "canceled", `Canceled by ${by}.`, false);
+    return this.finish(t, "canceled", this.tx.canceledBy(by), false);
   }
 
   /** The human puts finished tasks away: the given ones, or every finished one. Open tasks are left alone. */
@@ -540,37 +546,32 @@ export class Hub extends EventEmitter {
   private who(id: string, session: string | null): string {
     const rt = this.agents.get(id);
     const app = APP_LABEL[rt ? appOf(rt.config) : "other"] ?? "";
-    const where = [app, session ? `conversation ${session}` : ""].filter(Boolean).join(", ");
+    const where = [app, session ? this.tx.conversation(session) : ""].filter(Boolean).join(", ");
     return `${id}${where ? ` (${where})` : ""}`;
   }
 
   private clip(text: string, taskId: number): string {
-    return text.length > this.maxItemChars ? text.slice(0, this.maxItemChars) + ` … [truncated; tasks(id=${taskId}) shows all of it]` : text;
+    return text.length > this.maxItemChars ? text.slice(0, this.maxItemChars) + this.tx.truncated(taskId) : text;
   }
 
   formatDelivery(agentId: string, results: Task[][], tasks: Task[]): string {
-    const parts = [
-      `[agentama] For ${agentId}. ` +
-        `This comes from other agents through agentama, not from the user typing here.`,
-    ];
+    const tx = this.tx;
+    const parts = [tx.deliveryHeader(agentId)];
     for (const t of tasks) {
-      parts.push(
-        `── Task #${t.id} from ${this.who(t.from_agent, t.from_session)} ──\n${this.clip(t.text, t.id)}\n` +
-          `→ Answer with reply(task=${t.id}, text=...). If you just finish your turn, your final answer is sent back to ${t.from_agent}.`,
-      );
+      parts.push(`${tx.taskHeader(t.id, this.who(t.from_agent, t.from_session))}\n${this.clip(t.text, t.id)}\n${tx.answerHint(t.id, t.from_agent)}`);
     }
     for (const group of results) {
       if (group.length === 1 && !group[0].batch) {
         const t = group[0];
-        parts.push(`── ${label(t)} #${t.id} from ${this.who(t.to_agent, t.to_session)} ──\nYou asked: ${short(t.text)}\n\n${this.clip(t.result ?? "", t.id)}`);
+        parts.push(`${tx.resultHeader(t.status, t.id, this.who(t.to_agent, t.to_session))}\n${tx.youAsked} ${short(t.text)}\n\n${this.clip(t.result ?? "", t.id)}`);
       } else {
         parts.push(
-          `── All ${group.length} replies to the tasks you sent together (${group.map((t) => "#" + t.id).join(", ")}) ──\nYou asked: ${short(group[0].text)}\n\n` +
+          `${tx.batchHeader(group.length, group.map((t) => "#" + t.id).join(", "))}\n${tx.youAsked} ${short(group[0].text)}\n\n` +
             group.map((t) => `#${t.id} ${t.to_agent}${t.status === "done" ? "" : ` [${t.status}]`}:\n${this.clip(t.result ?? "", t.id)}`).join("\n\n"),
         );
       }
     }
-    if (!tasks.length) parts.push("Act on the replies if there is more to do. send(to, text) hands work to another agent; tasks() lists what is open.");
+    if (!tasks.length) parts.push(tx.actOnReplies);
     return parts.join("\n\n");
   }
 
@@ -661,7 +662,7 @@ export class Hub extends EventEmitter {
       this.log(`[${rt.id}] send failed: ${err.message}`);
       this.opts.os.notify(`agentama: could not reach ${rt.id}`, err.message);
       this.emit("event", { type: "error", agent: rt.id, error: err.message });
-      for (const t of tasks) this.finish(this.store.task(t.id)!, "failed", `Could not deliver to ${rt.id}: ${err.message}`, false);
+      for (const t of tasks) this.finish(this.store.task(t.id)!, "failed", this.tx.couldNotDeliver(rt.id, err.message), false);
       if (rt.status === "busy") this.setIdle(rt);
     });
   }
@@ -686,6 +687,7 @@ export class Hub extends EventEmitter {
         intro: this.opts.intro?.(rt.id) ?? "",
         folder,
         title: `agentama #${task.id} ${short(task.text, 40)}`,
+        lang: this.config.language,
       });
       if (rt.opening === task.id) {
         rt.opening = null;
@@ -697,7 +699,7 @@ export class Hub extends EventEmitter {
       this.opts.os.notify(`agentama: could not start ${rt.id}`, err.message);
       this.emit("event", { type: "error", agent: rt.id, error: err.message });
       const t = this.store.task(task.id)!;
-      if (!FINISHED.includes(t.status)) this.finish(t, "failed", `Could not open a new conversation of ${rt.id}: ${err.message}`, false);
+      if (!FINISHED.includes(t.status)) this.finish(t, "failed", this.tx.couldNotOpen(rt.id, err.message), false);
       if (rt.status === "busy") this.setIdle(rt);
     });
   }
@@ -765,7 +767,7 @@ export class Hub extends EventEmitter {
       for (const t of this.store.tasksTo(agentId, "working")) {
         if (opens && t.to_session && cur && t.to_session !== cur) continue; // another conversation's task
         if (this.store.children(t.id).some((c) => !FINISHED.includes(c.status))) continue;
-        const text = out || `(${agentId} finished its turn without an answer${result.error ? `: ${result.error}` : ""}.)`;
+        const text = out || this.tx.noAnswer(agentId, result.error);
         this.finish(t, result.error && !out ? "failed" : "done", text, true);
       }
     }
@@ -901,10 +903,6 @@ export class Hub extends EventEmitter {
     const open = this.store.listTasks(0);
     return { mine: open.filter((t) => t.to_agent === agentId), sent: open.filter((t) => t.from_agent === agentId) };
   }
-}
-
-function label(t: Task): string {
-  return t.status === "done" ? "Reply to your task" : t.status === "failed" ? "Your task failed:" : "Your task was canceled:";
 }
 
 function short(s: string, n = 120): string {

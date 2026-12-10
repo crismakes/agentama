@@ -3,6 +3,7 @@ import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { codexThreadInfo, codexThreadKnown, recentCodexThreads } from "../discover.js";
+import { TEXTS } from "../lang.js";
 import type { DriverFactory, TurnResult } from "./types.js";
 
 /**
@@ -355,12 +356,10 @@ export const codexDesktop: DriverFactory = (ctx) => {
     async runningConversations() {
       return runningCodexThreads(codexHome);
     },
-    async openConversation({ text, intro, folder, title }) {
+    async openConversation({ text, intro, folder, title, lang }) {
       const cur = ctx.getSession();
       const like = cur ? codexThreadInfo(codexHome, cur) : {};
-      const prompt =
-        `${title}\n\n${intro}\n\n` +
-        "agentama opened this conversation for one task, which comes in the next message. For now, reply with just: ready";
+      const prompt = `${title}\n\n${intro}\n\n${TEXTS[lang ?? "en"].codexBootstrap}`;
       const exec = Array.isArray(cfg.exec_command) ? (cfg.exec_command as unknown[]).map(String) : ["codex", "exec"];
       const argv = [
         ...exec,

@@ -67,6 +67,13 @@ final class HubClient {
         _ = try await request("POST", "api/tasks/\(task)/unarchive")
     }
 
+    /// The language agentama writes to agents in. Returns the apps whose instruction block was rewritten.
+    func setLanguage(_ language: String) async throws -> [String] {
+        struct R: Decodable { let rewritten: [String] }
+        let data = try await request("PUT", "api/settings", body: ["language": language])
+        return try decoder.decode(R.self, from: data).rewritten
+    }
+
     func archivedTasks() async throws -> [TaskInfo] { try await get("api/tasks?archived=1", as: TasksResponse.self).tasks }
 
     // ── setup

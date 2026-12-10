@@ -27,6 +27,7 @@ import {
   type OnboardPaths,
   type Runner,
 } from "./onboard.js";
+import { isLang, LANGS, type Lang } from "./lang.js";
 import { createMcpServer, MAX_WAIT_SECONDS } from "./mcp.js";
 import { systemOs, type OsAdapter } from "./os.js";
 import { Store } from "./store.js";
@@ -182,6 +183,23 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
     await installAppMcp(app, `${url}/mcp?agent=${id}`, paths, run);
     writeInstructions(app, renderInstructions(config, id), paths);
   };
+  /**
+   * The language agentama writes to agents in. The instruction blocks it already put in the apps are rewritten, so
+   * every conversation (also ones opened later) reads them in the new language; conversations that already read the
+   * old block keep it until they read the file again.
+   */
+  const setLanguage = (lang: Lang) => {
+    config.language = lang;
+    if (config.configPath) editConfigFile(config.configPath, (doc) => doc.set("language", lang));
+    const rewritten: AppId[] = [];
+    for (const app of APPS) {
+      const id = agentFor(app);
+      if (!id || !hasInstructions(app, paths)) continue;
+      writeInstructions(app, renderInstructions(config, id), paths);
+      rewritten.push(app);
+    }
+    return rewritten;
+  };
   const disconnectApp = async (app: AppId) => {
     removeInstructions(app, paths);
     await removeAppMcp(app, paths, run);
@@ -227,7 +245,17 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
       }
 
       // ── REST for the CLI and the menu bar app
-      if (path === "/api/state" && req.method === "GET") return send(res, 200, { ...hub.snapshot(), hubUrl: url, configPath: config.configPath ?? null });
+      if (path === "/api/state" && req.method === "GET")
+        return send(res, 200, { ...hub.snapshot(), hubUrl: url, configPath: config.configPath ?? null, language: config.language });
+      // Settings: { language: "en" | "zh" }
+      if (path === "/api/settings" && req.method === "GET") return send(res, 200, { language: config.language });
+      if (path === "/api/settings" && req.method === "PUT") {
+        const b = (await readBody(req)) ?? {};
+        if (b.language === undefined) return send(res, 200, { language: config.language, rewritten: [] });
+        if (!isLang(b.language)) throw new HubError(`language must be one of: ${LANGS.join(", ")}`);
+        const rewritten = b.language === config.language ? [] : setLanguage(b.language);
+        return send(res, 200, { language: config.language, rewritten });
+      }
 
       // ── team setup (the app's connect window)
       const configDir = config.configPath ? dirname(config.configPath) : process.cwd();

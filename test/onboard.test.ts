@@ -128,6 +128,33 @@ describe("one-click setup", () => {
     });
   });
 
+  it("switches the language: saved in the config, instruction blocks rewritten, the user's own text kept", async () => {
+    const t = await setup();
+    await t.call("POST", "/api/setup/onboard/codex");
+    await t.call("POST", "/api/setup/onboard/antigravity");
+    const put = async (language: string) => {
+      const res = await fetch(t.url + "/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ language }) });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    expect((await put("zh")).body).toEqual({ language: "zh", rewritten: ["codex", "antigravity"] });
+    expect(YAML.parse(readFileSync(t.configFile, "utf8")).language).toBe("zh");
+    expect(readFileSync(t.configFile, "utf8").startsWith("# mine\n")).toBe(true);
+    const codexRules = readFileSync(join(t.paths.codexHome, "AGENTS.md"), "utf8");
+    expect(codexRules.startsWith("# Codex rules of the user\n")).toBe(true);
+    expect(codexRules).toContain("你是 **codex**");
+    expect(codexRules).toContain("任务和回复都用中文写");
+    expect(codexRules).not.toContain("You are **codex**");
+    expect(readFileSync(join(t.paths.geminiConfig, "plugins", "agentama", "rules", "AGENTS.md"), "utf8")).toContain("Message from System");
+    expect((await t.call("GET", "/api/state")).body.language).toBe("zh");
+    // Claude Code was not connected: nothing written for it.
+    expect(existsSync(join(t.paths.claudeDir, "CLAUDE.md"))).toBe(false);
+
+    expect((await put("zh")).body.rewritten).toEqual([]);
+    expect((await put("fr")).status).toBe(400);
+    expect((await put("en")).body.rewritten).toEqual(["codex", "antigravity"]);
+    expect(readFileSync(join(t.paths.codexHome, "AGENTS.md"), "utf8")).toContain("You are **codex**");
+  });
+
   it("does nothing twice when connecting again, and keeps an agent the user named", async () => {
     const t = await setup();
     await t.call("POST", "/api/setup/onboard/codex");

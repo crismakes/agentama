@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { dataFile, defaultConfigPath, findConfig, loadConfig } from "../src/config.js";
+import { dataFile, defaultConfigPath, findConfig, loadConfig, normalizeConfig } from "../src/config.js";
 
 const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
 const savedHome = process.env.AGENTAMA_HOME;
@@ -53,5 +53,15 @@ describe("config and data files", () => {
     const proj = tmp("agentama-proj-");
     writeFileSync(join(proj, "agentama.yaml"), "data_dir: ./state\nagents: {}\n");
     expect(dataFile(loadConfig(join(proj, "agentama.yaml")))).toBe(join(proj, "state", "data.db"));
+  });
+});
+
+describe("language", () => {
+  it("is en unless the config says zh (or a spelling of it)", () => {
+    expect(normalizeConfig({}).language).toBe("en");
+    expect(normalizeConfig({ language: "zh" }).language).toBe("zh");
+    expect(normalizeConfig({ language: "zh-CN" }).language).toBe("zh");
+    expect(normalizeConfig({ language: "中文" }).language).toBe("zh");
+    expect(normalizeConfig({ language: "fr" }).language).toBe("en");
   });
 });
