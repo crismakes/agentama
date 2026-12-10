@@ -148,9 +148,12 @@ final class AppModel: ObservableObject {
     }
 
     /// Put finished tasks away: the given ones, or all finished ones.
+    /// An opened task that goes away closes once it did: if archiving fails, it stays open under the error.
     func archive(_ ids: [Int]? = nil) {
-        if let sel = selectedTask, let t = task(sel), !t.isOpen, ids?.contains(sel) ?? true { selectedTask = nil }
-        perform { try await self.client.archive(tasks: ids) }
+        let sel = selectedTask.flatMap { id in task(id).map { (id, $0) } }
+        perform({ try await self.client.archive(tasks: ids) }, done: {
+            if let (id, t) = sel, self.selectedTask == id, !t.isOpen, ids?.contains(id) ?? true { self.selectedTask = nil }
+        })
     }
 
     func unarchive(_ id: Int) {

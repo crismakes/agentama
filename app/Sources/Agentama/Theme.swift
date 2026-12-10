@@ -221,8 +221,8 @@ struct TaskLook {
     let lamp: MetalLEDKind
     let gesture: MetalLampGesture?
 
-    /// Lamps follow MetalUI's table: amber breathes while a task is out, red when it waits for you or failed,
-    /// green once it is done, off while queued or canceled.
+    /// Lamps follow MetalUI's table: amber breathes while a task is out and holds steady while it asks you, red
+    /// when it failed, green once it is done, off while queued or canceled.
     init(_ task: TaskInfo) {
         switch task.status {
         case "queued": (icon, tint, lamp, gesture) = (.clock, nil, .off, nil)
