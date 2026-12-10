@@ -36,12 +36,32 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         else if model.needsYou > 0 { icon = .bell }
         else if model.anyBusy { icon = .synced }
         else { icon = .group }
-        let image = NSImage(symbolName: icon.symbolName(forPointSize: 16), bundle: MetalIconBundle.bundle, variableValue: 1)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 15, weight: .regular))
-        image?.isTemplate = true
-        button.image = image
+        button.image = Self.glyph(icon)
         button.title = model.needsYou > 0 ? " \(model.needsYou)" : ""
         button.toolTip = "agentama"
+    }
+
+    /// MetalUI's icons are custom symbols in its asset catalog: SwiftUI's `Image` finds them, AppKit's
+    /// `NSImage(symbolName:bundle:)` returns nil. So the glyph is drawn by SwiftUI and handed over as a template
+    /// image, which the menu bar tints for light, dark and highlighted.
+    private static var glyphs: [MetalIconName: NSImage] = [:]
+
+    private static func glyph(_ icon: MetalIconName) -> NSImage? {
+        if let cached = glyphs[icon] { return cached }
+        let size: CGFloat = 16
+        let renderer = ImageRenderer(content:
+            Image(icon.symbolName(forPointSize: size), bundle: MetalIconBundle.bundle)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(.black)
+                .frame(width: size, height: size)
+        )
+        renderer.scale = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        guard let image = renderer.nsImage else { return nil }
+        image.isTemplate = true
+        glyphs[icon] = image
+        return image
     }
 
     @objc func toggle() {
