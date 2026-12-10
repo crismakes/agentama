@@ -1,38 +1,40 @@
 import AppKit
+import MetalUI
 import SwiftUI
+
+/// Height of the hidden title bar: the window's traffic lights sit in it, and it drags the window.
+let titleStrip: CGFloat = 30
 
 /// The board window: what to show on the left, the tasks in the middle, one task on the right.
 struct BoardWindow: View {
     @EnvironmentObject var model: AppModel
-    @State private var filter: BoardFilter? = .active
+    @State private var filter: BoardFilter = .active
 
     var body: some View {
-        Group {
-            if case .failed(let msg) = model.connection {
-                FailedView(message: msg)
-            } else {
-                NavigationSplitView {
-                    sidebar.navigationSplitViewColumnWidth(min: 170, ideal: 190)
-                } content: {
-                    TaskList(filter: filter ?? .active).navigationSplitViewColumnWidth(min: 260, ideal: 320)
-                } detail: {
-                    if let id = model.selectedTask, let task = model.task(id) {
-                        TaskDetailView(task: task)
-                    } else {
-                        Text(t("选一个任务", "Select a task")).foregroundStyle(.secondary)
+        ZStack {
+            PageBackground()
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    MetalLabel("agentama", style: .engraved)
+                    Spacer()
+                }
+                .frame(height: titleStrip)
+                if case .failed(let msg) = model.connection {
+                    FailedView(message: msg)
+                } else {
+                    HStack(alignment: .top, spacing: MetalSpace.s12) {
+                        BoardSidebar(filter: $filter).frame(width: 210)
+                        TaskList(filter: filter).frame(width: 350)
+                        detail.frame(maxWidth: .infinity)
                     }
+                    .padding([.horizontal, .bottom], MetalSpace.s12)
                 }
             }
+            .ignoresSafeArea(.container, edges: .top) // the strip is the title bar
         }
-        .toolbar {
-            ToolbarItem {
-                Button { model.openWindow?("settings") } label: { Label(t("设置", "Settings"), systemImage: "gearshape") }
-                    .help(t("设置", "Settings"))
-            }
-        }
-        .alert(t("出错了", "Something went wrong"), isPresented: Binding(get: { model.lastError != nil }, set: { if !$0 { model.lastError = nil } })) {
-            Button(t("好", "OK")) { model.lastError = nil }
-        } message: { Text(model.lastError ?? "") }
+        .frame(minWidth: 900, minHeight: 480)
+        .errorDialog($model.lastError)
         .onAppear {
             Task {
                 await model.refresh()
@@ -41,47 +43,27 @@ struct BoardWindow: View {
             if model.selectedTask == nil && model.needsYou > 0 { filter = .needsYou }
             follow(model.selectedTask)
         }
-        .onChange(of: model.selectedTask) { follow($0) }
+        .onChange(of: model.selectedTask) { _, id in follow(id) }
+    }
+
+    private var detail: some View {
+        MetalSurface(.raiseLite, radius: .card) {
+            Group {
+                if let id = model.selectedTask, let task = model.task(id) {
+                    TaskDetailView(task: task).id(task.id)
+                } else {
+                    MetalEmptyState(t("选一个任务", "Select a task"), description: t("它的内容、回复和子任务会显示在这里。", "Its text, answer and hand-offs show here."), icon: .task)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     /// A task opened from the panel or a notification: make sure the list shows it.
     private func follow(_ id: Int?) {
-        guard let id, let task = model.task(id), let f = filter, !f.contains(task, model: model) else { return }
+        guard let id, let task = model.task(id), !filter.contains(task, model: model) else { return }
         filter = task.isArchived ? .archived : task.isOpen ? (task.toAgent == "human" ? .needsYou : .active) : .finished
-    }
-
-    private var sidebar: some View {
-        List(selection: $filter) {
-            Section {
-                row(.needsYou, t("等你处理", "Needs You"), "exclamationmark.bubble", model.needsYou)
-                row(.active, t("进行中", "In Progress"), "arrow.triangle.2.circlepath", model.queued.count + model.working.count)
-                row(.finished, t("已完成", "Finished"), "checkmark.circle", 0)
-                row(.all, t("全部", "All"), "tray.full", 0)
-                row(.archived, t("已归档", "Archived"), "archivebox", 0)
-            }
-            Section(t("Agent", "Agents")) {
-                ForEach(model.agents) { a in
-                    HStack(spacing: 7) {
-                        Circle().fill(a.attention != nil ? .orange : statusColor(a.status)).frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(a.id)
-                            if a.status == "busy", let p = model.place(of: a.id) {
-                                Text(p.project).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                        }
-                        Spacer()
-                        Text(a.attention != nil ? t("等你", "needs you") : Labels.status(a.status)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .tag(BoardFilter.agent(a.id))
-                    .help(Labels.app(a.app) + (model.place(of: a.id).map { "\n" + $0.folder } ?? ""))
-                }
-            }
-        }
-        .listStyle(.sidebar)
-    }
-
-    private func row(_ f: BoardFilter, _ title: String, _ symbol: String, _ badge: Int) -> some View {
-        Label(title, systemImage: symbol).badge(badge).tag(f)
     }
 }
 
@@ -113,102 +95,227 @@ enum BoardFilter: Hashable {
     }
 }
 
+// ───────────────────────── sidebar
+
+struct BoardSidebar: View {
+    @EnvironmentObject var model: AppModel
+    @Binding var filter: BoardFilter
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MetalSpace.s2) {
+            row(.needsYou, .bell, model.needsYou)
+            row(.active, .synced, model.queued.count + model.working.count)
+            row(.finished, .check, 0)
+            row(.all, .board, 0)
+            row(.archived, .save, 0)
+
+            MetalLabel(t("Agent", "Agents"), style: .engraved)
+                .padding(.horizontal, MetalSpace.s12).padding(.top, MetalSpace.s20).padding(.bottom, MetalSpace.s4)
+            ScrollView {
+                VStack(alignment: .leading, spacing: MetalSpace.s2) {
+                    ForEach(model.agents) { a in agentRow(a) }
+                }
+            }
+            Spacer(minLength: 0)
+            MetalButton(t("设置", "Settings"), icon: .settings, size: .compact) { model.openWindow?("settings") }
+                .padding(.horizontal, MetalSpace.s4)
+        }
+    }
+
+    private func row(_ f: BoardFilter, _ icon: MetalIconName, _ count: Int) -> some View {
+        Button { filter = f } label: {
+            MetalRow(.list, selected: filter == f) {
+                MetalIcon(icon, size: 16).ink(filter == f ? .primary : .secondary)
+            } text: {
+                Text(f.title).metalType(MetalType.ui).ink(.primary)
+            } trail: {
+                if count > 0 { Text("\(count)").metalType(MetalType.readout).ink(.secondary) }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func agentRow(_ a: AgentInfo) -> some View {
+        let f = BoardFilter.agent(a.id)
+        return Button { filter = f } label: {
+            MetalRow(.list, selected: filter == f) {
+                AgentLamp(a).led.frame(height: 16)
+            } text: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(a.id).metalType(MetalType.ui).ink(.primary)
+                    if a.status == "busy", let p = model.place(of: a.id) {
+                        Text(p.project).metalType(MetalType.meta).ink(.tertiary).lineLimit(1)
+                    }
+                }
+            } trail: {
+                Text(a.attention != nil ? t("等你", "needs you") : Labels.status(a.status)).metalType(MetalType.meta).ink(.tertiary)
+            }
+        }
+        .buttonStyle(.plain)
+        .help(Labels.app(a.app) + (model.place(of: a.id).map { "\n" + $0.folder } ?? ""))
+    }
+}
+
+// ───────────────────────── task list
+
 struct TaskList: View {
     @EnvironmentObject var model: AppModel
     let filter: BoardFilter
+    @FocusState private var focused: Bool
 
     var body: some View {
         let tasks = (filter == .archived ? model.archived : model.state.tasks)
             .filter { filter.contains($0, model: model) }
             .sorted { a, b in a.isOpen != b.isOpen ? a.isOpen : (a.finishedAt ?? a.createdAt) > (b.finishedAt ?? b.createdAt) }
-        List(selection: $model.selectedTask) {
-            if filter == .needsYou && !model.waitingApps.isEmpty {
-                Section(t("应用在等你确认", "Apps waiting for you")) {
-                    ForEach(model.waitingApps) { a in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(a.attention ?? "").lineLimit(2)
-                                Text("\(a.id) · \(Labels.app(a.app))").font(.caption).foregroundStyle(.secondary)
+        MetalSurface(.raiseLite, radius: .card) {
+            VStack(spacing: 0) {
+                HStack(spacing: MetalSpace.s8) {
+                    Text(filter.title).metalType(MetalType.display).ink(.primary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if filter != .archived {
+                        MetalButton(t("归档已完成", "Archive Finished"), size: .compact) { model.archive() }
+                            .help(t("把所有已完成的任务移到「已归档」", "Move every finished task to Archived"))
+                            .disabled(model.finished.isEmpty)
+                    }
+                }
+                .padding(.horizontal, MetalSpace.s16)
+                .frame(height: 52)
+                MetalRule(.horizontal).padding(.horizontal, MetalSpace.s12)
+                ScrollViewReader { scroller in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: MetalSpace.s2) {
+                            if filter == .needsYou && !model.waitingApps.isEmpty {
+                                MetalLabel(t("应用在等你确认", "Apps waiting for you"), style: .engraved)
+                                    .padding(.horizontal, MetalSpace.s12).padding(.top, MetalSpace.s8)
+                                ForEach(model.waitingApps) { a in waitingRow(a) }
                             }
-                            Spacer()
-                            Button(t("去处理", "Open")) { model.openConversation(agent: a.id, session: nil) }.controlSize(.small)
+                            ForEach(tasks) { task in
+                                Button {
+                                    model.selectedTask = task.id
+                                    focused = true
+                                } label: {
+                                    TaskRow(task: task, selected: model.selectedTask == task.id)
+                                }
+                                .buttonStyle(.plain)
+                                .id(task.id)
+                                .contextMenu {
+                                    if task.isArchived {
+                                        Button(t("恢复", "Unarchive")) { model.unarchive(task.id) }
+                                    } else if !task.isOpen {
+                                        Button(t("归档", "Archive")) { model.archive([task.id]) }
+                                    }
+                                }
+                            }
                         }
-                        .padding(.vertical, 3)
+                        .padding(MetalSpace.s8)
+                    }
+                    .onChange(of: model.selectedTask) { _, id in
+                        if let id { withAnimation { scroller.scrollTo(id) } }
+                    }
+                }
+                // Keys, like Mail: ↑/↓ move through the list, ⌫ puts the selected finished task away. Only the list
+                // takes focus: MetalUI keys draw their focus ring when the nearest focusable view around them has it.
+                .focusable()
+                .focused($focused)
+                .defaultFocus($focused, true)
+                .focusEffectDisabled()
+                .onKeyPress(.upArrow) { move(-1, in: tasks) }
+                .onKeyPress(.downArrow) { move(1, in: tasks) }
+                .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+                    if let id = model.selectedTask, let task = model.task(id), !task.isOpen, !task.isArchived {
+                        model.archive([id])
+                        return .handled
+                    }
+                    return .ignored
+                }
+                .overlay {
+                    if tasks.isEmpty && !(filter == .needsYou && !model.waitingApps.isEmpty) {
+                        MetalEmptyState(emptyText.0, description: emptyText.1, icon: emptyIcon).padding(MetalSpace.s24)
                     }
                 }
             }
-            ForEach(tasks) { task in
-                TaskRow(task: task).tag(task.id)
-                    .contextMenu {
-                        if task.isArchived {
-                            Button(t("恢复", "Unarchive")) { model.unarchive(task.id) }
-                        } else if !task.isOpen {
-                            Button(t("归档", "Archive")) { model.archive([task.id]) }
-                        }
-                    }
-            }
         }
-        .onDeleteCommand {
-            // ⌫ puts the selected finished task away, like Mail.
-            if let id = model.selectedTask, let task = model.task(id), !task.isOpen, !task.isArchived { model.archive([id]) }
-        }
-        .toolbar {
-            if filter != .archived {
-                ToolbarItem {
-                    Button { model.archive() } label: { Label(t("归档所有已完成", "Archive All Finished"), systemImage: "archivebox") }
-                        .help(t("把所有已完成的任务移到「已归档」", "Move every finished task to Archived"))
-                        .disabled(model.finished.isEmpty)
-                }
-            }
-        }
-        .overlay {
-            if tasks.isEmpty && !(filter == .needsYou && !model.waitingApps.isEmpty) {
-                Text(emptyText).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(30)
-            }
-        }
-        .navigationTitle(filter.title)
+        // After the window has handed its first focus to a button: the list takes it (and the keys).
+        .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { focused = true } }
     }
 
-    private var emptyText: String {
+    private func move(_ step: Int, in tasks: [TaskInfo]) -> KeyPress.Result {
+        guard !tasks.isEmpty else { return .ignored }
+        let i = tasks.firstIndex { $0.id == model.selectedTask }.map { $0 + step } ?? (step > 0 ? 0 : tasks.count - 1)
+        model.selectedTask = tasks[min(max(i, 0), tasks.count - 1)].id
+        return .handled
+    }
+
+    /// An app waiting for you (a tool approval): the row opens its conversation.
+    private func waitingRow(_ a: AgentInfo) -> some View {
+        Button { model.openConversation(agent: a.id, session: nil) } label: {
+            MetalRow(.list) {
+                MetalIcon(.bell, size: 16).foregroundStyle(Tint.orange)
+            } text: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(a.attention ?? "").metalType(MetalType.ui).ink(.primary).lineLimit(2)
+                    Text("\(a.id) · \(Labels.app(a.app))").metalType(MetalType.meta).ink(.tertiary)
+                }
+            } trail: {
+                HStack(spacing: MetalSpace.s4) {
+                    Text(t("去处理", "Open")).metalType(MetalType.meta)
+                    MetalIcon(.external, size: 14)
+                }
+                .ink(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var emptyIcon: MetalIconName {
+        switch filter {
+        case .needsYou: return .bell
+        case .archived: return .save
+        default: return .task
+        }
+    }
+
+    private var emptyText: (String, String?) {
         if model.state.tasks.isEmpty && filter != .archived {
-            return t("还没有任务。在任一 agent 的对话里说「用 tama 发给 codex …」，任务就会出现在这里。",
-                     "No tasks yet. Tell any agent \"use tama to send … to codex\" and the task shows up here.")
+            return (t("还没有任务", "No tasks yet"),
+                    t("在任一 agent 的对话里说「用 tama 发给 codex …」，任务就会出现在这里。",
+                      "Tell any agent \"use tama to send … to codex\" and the task shows up here."))
         }
         switch filter {
-        case .needsYou: return t("没有要你处理的事", "Nothing needs you")
-        case .active: return t("没有进行中的任务", "Nothing in progress")
-        case .archived: return t("没有归档的任务。已完成的任务可以右键或按 ⌫ 归档。", "Nothing archived. Archive a finished task with right-click or ⌫.")
-        default: return t("没有任务", "No tasks")
+        case .needsYou: return (t("没有要你处理的事", "Nothing needs you"), nil)
+        case .active: return (t("没有进行中的任务", "Nothing in progress"), nil)
+        case .archived: return (t("没有归档的任务", "Nothing archived"), t("已完成的任务可以右键或按 ⌫ 归档。", "Archive a finished task with right-click or ⌫."))
+        default: return (t("没有任务", "No tasks"), nil)
         }
     }
 }
 
 struct TaskRow: View {
     let task: TaskInfo
+    var selected = false
 
     var body: some View {
-        let look = TaskLook(task)
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: look.symbol).foregroundStyle(look.tint).frame(width: 16).padding(.top, 1)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(firstLine(task.text)).lineLimit(2)
-                HStack(spacing: 4) {
-                    Text("#\(task.id)").monospacedDigit()
-                    Text("·")
+        MetalRow(.list, selected: selected) {
+            TaskLook(task).glyph.padding(.top, 1)
+        } text: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(firstLine(task.text)).metalType(MetalType.ui).ink(.primary).lineLimit(2)
+                HStack(spacing: MetalSpace.s4) {
+                    Text("#\(task.id)").metalType(MetalType.readout).ink(.secondary)
                     Text("\(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent))")
                     if let p = task.toPlace ?? task.fromPlace {
                         Text("·")
-                        Label(p.project, systemImage: "folder").labelStyle(.titleAndIcon).lineLimit(1)
-                            .help(p.label + "\n" + p.folder)
+                        Text(p.project).lineLimit(1).help(p.label + "\n" + p.folder)
                     }
-                    Spacer(minLength: 4)
+                    Spacer(minLength: MetalSpace.s4)
                     Text(Labels.ago(task.finished ?? task.created))
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .metalType(MetalType.meta).ink(.tertiary)
             }
+        } trail: {
+            EmptyView()
         }
-        .padding(.vertical, 3)
+        .contentShape(Rectangle())
     }
 }
 
@@ -217,21 +324,30 @@ struct FailedView: View {
     let message: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(t("连不上 agentama 的后台服务", "Cannot reach agentama's background service"), systemImage: "exclamationmark.triangle").font(.title3)
-            ScrollView {
-                Text(message).font(.system(.callout, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        MetalSurface(.raiseLite, radius: .card) {
+            VStack(alignment: .leading, spacing: MetalSpace.s12) {
+                HStack(spacing: MetalSpace.s8) {
+                    MetalIcon(.warning, size: 20).foregroundStyle(Tint.orange)
+                    Text(t("连不上 agentama 的后台服务", "Cannot reach agentama's background service")).metalType(MetalType.display).ink(.primary)
+                }
+                MetalWell(.field) {
+                    ScrollView {
+                        Text(message).metalType(MetalType.code).ink(.primary).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(MetalSpace.s12)
+                    }
+                }
+                Text(
+                    t("agentama 的后台服务需要 Node.js 22.13 以上，并且 `agentama` 命令在 PATH 里（在仓库里运行 npm link）。日志：",
+                      "agentama needs Node.js 22.13+ and the `agentama` command on PATH (run npm link in the repo). Log: ")
+                        + model.hubProcess.logFile.path
+                )
+                .metalType(MetalType.body).ink(.secondary).textSelection(.enabled)
+                MetalButton(t("重试", "Retry"), icon: .retry, cap: .primary) { model.retry() }
             }
-            Text(
-                t("agentama 的后台服务需要 Node.js 22.13 以上，并且 `agentama` 命令在 PATH 里（在仓库里运行 npm link）。日志：",
-                  "agentama needs Node.js 22.13+ and the `agentama` command on PATH (run npm link in the repo). Log: ")
-                    + model.hubProcess.logFile.path
-            )
-            .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-            Button(t("重试", "Retry")) { model.retry() }
+            .padding(MetalSpace.s20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding([.horizontal, .bottom], MetalSpace.s12)
     }
 }
 
@@ -243,27 +359,33 @@ struct TaskDetailView: View {
     @State private var answer = ""
 
     var body: some View {
+        let look = TaskLook(task)
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("#\(task.id)").font(.headline)
-                Text(Labels.status(of: task)).foregroundStyle(TaskLook(task).tint)
+            HStack(spacing: MetalSpace.s12) {
+                Text("#\(task.id)").metalType(MetalType.display).ink(.primary)
+                MetalStatusBadge(Labels.status(of: task), led: look.lamp, tone: .quiet, gesture: look.gesture)
                 Spacer()
                 if task.isOpen {
-                    Button(t("取消任务", "Cancel task"), role: .destructive) { model.perform { try await model.client.cancel(task: task.id) } }
+                    MetalButton(t("取消任务", "Cancel Task"), icon: .stop, cap: .destructive, size: .compact) {
+                        model.perform { try await model.client.cancel(task: task.id) }
+                    }
                 } else if task.isArchived {
-                    Button(t("恢复", "Unarchive")) { model.unarchive(task.id) }
+                    MetalButton(t("恢复", "Unarchive"), icon: .undo, size: .compact) { model.unarchive(task.id) }
                 } else {
-                    Button(t("归档", "Archive")) { model.archive([task.id]) }
+                    MetalButton(t("归档", "Archive"), icon: .save, size: .compact) { model.archive([task.id]) }
                 }
             }
-            .padding(12)
-            Divider()
+            .padding(.horizontal, MetalSpace.s20)
+            .frame(height: 52)
+            MetalRule(.horizontal).padding(.horizontal, MetalSpace.s12)
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    party(t("来自", "From"), task.fromAgent, task.fromSession, task.fromPlace)
-                    party(t("交给", "To"), task.toAgent, task.toSession, task.toPlace)
+                VStack(alignment: .leading, spacing: MetalSpace.s20) {
+                    VStack(alignment: .leading, spacing: MetalSpace.s8) {
+                        party(t("来自", "From"), task.fromAgent, task.fromSession, task.fromPlace)
+                        party(t("交给", "To"), task.toAgent, task.toSession, task.toPlace)
+                    }
                     if let p = task.parent {
-                        Button(t("属于任务 #\(p)", "Part of task #\(p)")) { model.selectedTask = p }.buttonStyle(.link)
+                        MetalButton(t("属于任务 #\(p)", "Part of task #\(p)"), icon: .arrow, size: .compact) { model.selectedTask = p }
                     }
                     section(t("任务", "Task"), task.text)
                     if let r = task.result {
@@ -271,72 +393,87 @@ struct TaskDetailView: View {
                     }
                     let kids = model.children(of: task.id)
                     if !kids.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(t("它又派出的子任务", "Handed on")).font(.subheadline).fontWeight(.semibold)
-                            ForEach(kids) { k in
-                                Button("#\(k.id) → \(Labels.name(k.toAgent))  ·  \(Labels.taskStatus(k.status))") { model.selectedTask = k.id }.buttonStyle(.link)
+                        VStack(alignment: .leading, spacing: MetalSpace.s8) {
+                            MetalLabel(t("它又派出的子任务", "Handed on"), style: .engraved)
+                            VStack(spacing: MetalSpace.s2) {
+                                ForEach(kids) { k in
+                                    Button { model.selectedTask = k.id } label: { TaskRow(task: k) }.buttonStyle(.plain)
+                                }
                             }
                         }
                     }
                     if task.toAgent == "human" && task.status == "working" {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(t("你的回复", "Your answer")).font(.subheadline).fontWeight(.semibold)
-                            TextEditor(text: $answer).font(.body).frame(minHeight: 80)
-                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
-                            Button(t("回复给 \(task.fromAgent)", "Answer \(task.fromAgent)")) {
-                                let text = answer
-                                model.perform { try await model.client.reply(task: task.id, text: text) }
-                                answer = ""
+                        VStack(alignment: .leading, spacing: MetalSpace.s8) {
+                            MetalLabel(t("你的回复", "Your answer"), style: .engraved)
+                            MetalTextBox(text: $answer)
+                            HStack {
+                                Spacer()
+                                MetalButton(t("回复给 \(task.fromAgent)", "Answer \(task.fromAgent)"), icon: .send, cap: .primary) {
+                                    let text = answer
+                                    model.perform { try await model.client.reply(task: task.id, text: text) }
+                                    answer = ""
+                                }
+                                .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
-                .padding(14)
+                .padding(MetalSpace.s20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
     private func party(_ label: String, _ agent: String, _ session: String?, _ place: Place?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            partyLine(label, agent, session)
-            if let place {
-                HStack(spacing: 6) {
-                    Color.clear.frame(width: 40, height: 1)
-                    Label(place.label, systemImage: "folder").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        .help(place.folder)
-                    Button(t("在 Finder 中显示", "Show in Finder")) {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: place.folder)])
+        MetalWell(.field) {
+            VStack(alignment: .leading, spacing: MetalSpace.s6) {
+                HStack(alignment: .center, spacing: MetalSpace.s8) {
+                    MetalLabel(label, style: .engraved).frame(width: 44, alignment: .leading)
+                    Text(Labels.name(agent)).metalType(MetalType.title).ink(.primary)
+                    if let a = model.agent(agent), !a.isHuman { Text(Labels.app(a.app)).metalType(MetalType.ui).ink(.secondary) }
+                    Spacer(minLength: MetalSpace.s8)
+                    if agent != "human" {
+                        MetalButton(t("打开对话", "Open Conversation"), icon: .external, size: .compact) {
+                            model.openConversation(agent: agent, session: session)
+                        }
                     }
-                    .buttonStyle(.link)
+                }
+                if let session {
+                    HStack(spacing: MetalSpace.s6) {
+                        Color.clear.frame(width: 44, height: 1)
+                        Text(session).metalType(MetalType.readout).ink(.tertiary).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                        MetalIconButton(t("复制对话 id", "Copy conversation id"), icon: .copy, variant: .mini) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(session, forType: .string)
+                        }
+                        .help(t("复制对话 id", "Copy conversation id"))
+                    }
+                }
+                if let place {
+                    HStack(spacing: MetalSpace.s6) {
+                        Color.clear.frame(width: 44, height: 1)
+                        MetalIcon(.document, size: 14).ink(.tertiary)
+                        Text(place.label).metalType(MetalType.meta).ink(.secondary).lineLimit(1).truncationMode(.middle)
+                            .help(place.folder)
+                        MetalIconButton(t("在 Finder 中显示", "Show in Finder"), icon: .external, variant: .mini) {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: place.folder)])
+                        }
+                        .help(t("在 Finder 中显示", "Show in Finder"))
+                    }
                 }
             }
-        }
-    }
-
-    private func partyLine(_ label: String, _ agent: String, _ session: String?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label).foregroundStyle(.secondary).frame(width: 40, alignment: .leading)
-            Text(Labels.name(agent)).fontWeight(.medium)
-            if let a = model.agent(agent), !a.isHuman { Text(Labels.app(a.app)).foregroundStyle(.secondary) }
-            if let session {
-                Text(session).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(1)
-                Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(session, forType: .string) } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.borderless).help(t("复制对话 id", "Copy conversation id"))
-            }
-            if agent != "human" {
-                Button(t("打开对话", "Open conversation")) { model.openConversation(agent: agent, session: session) }.buttonStyle(.link)
-            }
+            .padding(MetalSpace.s12)
         }
     }
 
     private func section(_ title: String, _ body: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.subheadline).fontWeight(.semibold)
+        VStack(alignment: .leading, spacing: MetalSpace.s8) {
+            MetalLabel(title, style: .engraved)
             MarkdownView(source: body)
-                .padding(10).background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+                .padding(MetalSpace.s16)
+                .background {
+                    MetalSurface(.raiseSm, radius: .plate) { Color.clear }
+                }
         }
     }
 }

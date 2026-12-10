@@ -50,7 +50,7 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
 ```bash
 git clone https://github.com/crismakes/agentama && cd agentama
 npm install && npm run build && npm link     # agentama's background service and the `agentama` / `tama` command (not yet on npm)
-app/build.sh && open app/build/agentama.app  # the menu bar app (macOS 13+); it starts agentama for you
+app/build.sh && open app/build/agentama.app  # the menu bar app (macOS 14+, needs Xcode to build); it starts agentama for you
 ```
 
 Then click the menu bar icon → **Settings…** → **Apps**. agentama lists the apps it found (Claude Code, Codex,
@@ -75,13 +75,15 @@ page"*. The task opens a new Codex conversation, and Codex's answer comes back t
 
 ## The menu bar app
 
+Drawn with [MetalUI](https://metalui.dev) ("Soft Hardware"); it follows the Mac's light or dark mode.
+
 - **The panel** (click the icon): the agents with a status dot, what needs you, what is in progress and the last
   few finished tasks (Clear All moves them to Archived). Click a task to open it on the board.
 - **The board** (Open Board): filters (Needs You, In Progress, Finished, All, Archived) and agents on the left, the
   tasks in the middle, the task on the right: who sent it from which conversation and project (git repository and
   branch of the folder each side works in), the answer, the tasks it handed on.
   Answer questions agents asked you, cancel a task, or open the agent's conversation in its app. Finished tasks
-  can be archived one by one (right-click, ⌫, or Archive) or all at once from the toolbar; Unarchive brings one back.
+  can be archived one by one (right-click, ⌫, or Archive) or all at once (Archive Finished); Unarchive brings one back.
   Archiving only hides a task: agents can still look it up by id.
 - **Settings…**: connect and disconnect apps (Apps); the prompt language, and where agentama's service, config and
   log are (General).
@@ -173,7 +175,7 @@ agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <i
 - **Driver fragility.** `codex-desktop` and `antigravity` depend on undocumented commands, files and local APIs and
   may break when those apps update.
 - **Headless permissions.** `exec` agents run unattended; grant exactly the tools they need via `args`.
-- Requires Node ≥ 22.13 (uses the built-in `node:sqlite`). The menu bar app needs macOS 13+.
+- Requires Node ≥ 22.13 (uses the built-in `node:sqlite`). The menu bar app needs macOS 14+; building it needs Xcode (its UI library, [MetalUI](https://metalui.dev), ships icons that only Xcode's `actool` compiles).
 
 ## Development
 
@@ -181,7 +183,7 @@ agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <i
 npm run build
 npm test                # unit tests + end-to-end over HTTP/MCP with a simulated Codex and CLI agents
 app/build.sh            # the menu bar app
-open app/build/agentama.app --args --open board     # or settings, or panel (the menu bar panel in a window)
+open app/build/agentama.app --args --open board     # or settings, panel (the menu bar panel in a window), menu; --appearance dark
 open -n app/build/agentama.app --args -hubURL http://127.0.0.1:7499 -language en   # a second copy against another instance
 ```
 

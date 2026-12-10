@@ -1,66 +1,97 @@
 import AppKit
+import MetalUI
 import SwiftUI
 
-/// The menu bar panel: a glance at the agents and what is going on, like the system's own menu bar panels.
-/// Everything else lives in the board and settings windows.
+/// The menu bar panel's own surface: frosted MetalUI glass with room around it for its shadow.
+struct PanelChrome: View {
+    var body: some View {
+        MetalSurface(.panel, radius: .card) {
+            PanelView()
+        }
+        .padding(StatusBarController.shadowRoom)
+    }
+}
+
+/// The menu bar panel: a glance at the agents and what is going on. Everything else lives in the board and
+/// settings windows.
 struct PanelView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            header
             switch model.connection {
             case .failed(let msg):
                 PanelFailed(message: msg)
             case .connecting where model.state.agents.isEmpty:
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(t("正在连接 agentama…", "Connecting to agentama…")).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 120)
+                Waiting(text: t("正在连接 agentama…", "Connecting to agentama…"))
+                    .frame(maxWidth: .infinity, minHeight: 120)
             default:
                 if model.agents.isEmpty {
                     PanelEmpty()
                 } else {
-                    AgentDots().padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 8)
-                    Divider().padding(.horizontal, 10)
+                    AgentDots().padding(.horizontal, MetalSpace.s16).padding(.bottom, MetalSpace.s12)
+                    MetalRule(.horizontal).padding(.horizontal, MetalSpace.s12)
                     PanelTasks().frame(height: 300)
                 }
             }
-            Divider().padding(.horizontal, 10)
-            VStack(spacing: 0) {
-                MenuRow(title: t("打开看板", "Open Board")) { open("board") }
-                MenuRow(title: t("设置…", "Settings…")) { open("settings") }
-                Divider().padding(.horizontal, 10).padding(.vertical, 4)
-                MenuRow(title: t("退出 agentama", "Quit agentama")) { NSApp.terminate(nil) }
+            MetalRule(.horizontal).padding(.horizontal, MetalSpace.s12)
+            HStack(spacing: MetalSpace.s8) {
+                MetalButton(t("打开看板", "Open Board"), icon: .board, cap: .primary, size: .compact) { open("board") }
+                MetalButton(t("设置", "Settings"), icon: .settings, size: .compact) { open("settings") }
+                Spacer(minLength: 0)
+                MetalIconButton(t("退出 agentama", "Quit agentama"), icon: .close) { NSApp.terminate(nil) }
+                    .help(t("退出 agentama", "Quit agentama"))
             }
-            .padding(.vertical, 5)
+            .padding(MetalSpace.s12)
         }
         .frame(width: 340)
         .onAppear { Task { await model.refresh() } }
     }
 
+    private var header: some View {
+        HStack(spacing: MetalSpace.s8) {
+            Text("agentama").metalType(MetalType.title).ink(.primary)
+            Spacer(minLength: 0)
+            switch model.connection {
+            case .connected:
+                if model.needsYou > 0 {
+                    MetalStatusBadge(t("\(model.needsYou) 件等你", "\(model.needsYou) need you"), led: .waiting, tone: .quiet, gesture: .breathe)
+                } else {
+                    MetalStatusBadge(model.anyBusy ? t("工作中", "Working") : t("就绪", "Ready"), led: model.anyBusy ? .link : .live, tone: .quiet,
+                                     gesture: model.anyBusy ? .breathe : nil)
+                }
+            case .connecting: MetalStatusBadge(t("连接中", "Connecting"), led: .waiting, tone: .quiet, gesture: .breathe)
+            case .failed: MetalStatusBadge(t("未运行", "Not running"), led: .failed, tone: .quiet)
+            }
+        }
+        .padding(.horizontal, MetalSpace.s16)
+        .padding(.top, MetalSpace.s16)
+        .padding(.bottom, MetalSpace.s12)
+    }
+
     private func open(_ id: String) {
-        NSApp.keyWindow?.close() // the panel itself
+        model.closePanel?()
         model.openWindow?(id)
-        NSApp.activate(ignoringOtherApps: true)
     }
 }
 
-/// One line of the agents' state: a dot and a name each.
+/// One line of the agents' state: a lamp and a name each.
 struct AgentDots: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        HStack(spacing: 14) {
-            ForEach(model.agents) { a in
-                HStack(spacing: 5) {
-                    Circle().fill(a.attention != nil ? .orange : statusColor(a.status)).frame(width: 7, height: 7)
-                    Text(a.id).font(.callout)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: MetalSpace.s16) {
+                ForEach(model.agents) { a in
+                    HStack(spacing: MetalSpace.s6) {
+                        AgentLamp(a).led
+                        Text(a.id).metalType(MetalType.ui).ink(.primary)
+                    }
+                    .help("\(Labels.app(a.app)) · " + (a.attention != nil ? t("等你处理", "needs you") : Labels.status(a.status))
+                          + (a.status == "busy" ? (model.place(of: a.id).map { " · " + $0.project } ?? "") : ""))
                 }
-                .help("\(Labels.app(a.app)) · " + (a.attention != nil ? t("等你处理", "needs you") : Labels.status(a.status))
-                      + (a.status == "busy" ? (model.place(of: a.id).map { " · " + $0.project } ?? "") : ""))
             }
-            Spacer(minLength: 0)
         }
     }
 }
@@ -71,11 +102,14 @@ struct PanelTasks: View {
     var body: some View {
         let active = model.queued + model.working
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: MetalSpace.s2) {
                 if model.needsYou > 0 {
                     PanelHeader(t("等你处理", "Needs You"))
                     ForEach(model.waitingApps) { a in
-                        PanelRow(symbol: "hand.raised.fill", tint: .orange, title: a.attention ?? "", subtitle: "\(a.id) · \(Labels.app(a.app))") {
+                        PanelRow(title: a.attention ?? "", subtitle: "\(a.id) · \(Labels.app(a.app))", glyph: {
+                            MetalIcon(.bell, size: 16).foregroundStyle(Tint.orange)
+                        }) {
+                            model.closePanel?()
                             model.openConversation(agent: a.id, session: nil)
                         }
                     }
@@ -83,8 +117,8 @@ struct PanelTasks: View {
                 }
                 PanelHeader(t("进行中", "In Progress"))
                 if active.isEmpty {
-                    Text(t("没有进行中的任务", "Nothing in progress")).font(.callout).foregroundStyle(.tertiary)
-                        .padding(.horizontal, 14).padding(.vertical, 4)
+                    Text(t("没有进行中的任务", "Nothing in progress")).metalType(MetalType.ui).ink(.tertiary)
+                        .padding(.horizontal, MetalSpace.s16).padding(.vertical, MetalSpace.s4)
                 }
                 ForEach(active) { task in taskRow(task) }
                 if !model.finished.isEmpty {
@@ -92,17 +126,17 @@ struct PanelTasks: View {
                     ForEach(model.finished.prefix(5)) { task in taskRow(task) }
                 }
             }
-            .padding(.bottom, 6)
+            .padding(.bottom, MetalSpace.s8)
         }
     }
 
     private func taskRow(_ task: TaskInfo) -> some View {
-        let look = TaskLook(task)
-        return PanelRow(symbol: look.symbol, tint: look.tint, title: firstLine(task.text),
-                        subtitle: "\(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent))"
-                            + ((task.toPlace ?? task.fromPlace).map { " · " + $0.project } ?? "")
-                            + " · \(Labels.ago(task.finished ?? task.created))") {
-            NSApp.keyWindow?.close()
+        PanelRow(title: firstLine(task.text),
+                 subtitle: "\(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent))"
+                     + ((task.toPlace ?? task.fromPlace).map { " · " + $0.project } ?? "")
+                     + " · \(Labels.ago(task.finished ?? task.created))",
+                 glyph: { TaskLook(task).glyph }) {
+            model.closePanel?()
             model.show(task: task.id)
         }
     }
@@ -110,7 +144,7 @@ struct PanelTasks: View {
 
 struct PanelHeader: View {
     let title: String
-    /// A small button on the right, like Notification Center's "Clear".
+    /// A small key on the right, like Notification Center's "Clear".
     var action: (String, () -> Void)?
     init(_ title: String, action: (String, () -> Void)? = nil) {
         self.title = title
@@ -119,64 +153,39 @@ struct PanelHeader: View {
 
     var body: some View {
         HStack {
-            Text(title).font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
+            MetalLabel(title, style: .engraved)
             Spacer()
             if let action {
-                Button(action.0, action: action.1).buttonStyle(.borderless).font(.caption)
+                MetalButton(action.0, cap: .strip, action: action.1)
                     .help(t("移到看板的「已归档」", "Moves them to Archived in the board"))
             }
         }
-        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 3)
+        .padding(.horizontal, MetalSpace.s16).padding(.top, MetalSpace.s12).padding(.bottom, MetalSpace.s4)
     }
 }
 
-/// A clickable row that highlights on hover, like a menu item.
-struct PanelRow: View {
-    let symbol: String
-    let tint: Color
+/// A clickable list row: MetalUI's row plate rises under the pointer.
+struct PanelRow<Glyph: View>: View {
     let title: String
     let subtitle: String
+    @ViewBuilder let glyph: () -> Glyph
     let action: () -> Void
-    @State private var hover = false
 
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: symbol).foregroundStyle(tint).frame(width: 16).padding(.top, 1)
+            MetalRow(.list) {
+                glyph().padding(.top, 1)
+            } text: {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).lineLimit(1)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(title).metalType(MetalType.ui).ink(.primary).lineLimit(1)
+                    Text(subtitle).metalType(MetalType.meta).ink(.tertiary).lineLimit(1)
                 }
-                Spacer(minLength: 0)
+            } trail: {
+                EmptyView()
             }
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 5).fill(hover ? Color.primary.opacity(0.09) : .clear))
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 6)
-        .onHover { hover = $0 }
-    }
-}
-
-struct MenuRow: View {
-    let title: String
-    let action: () -> Void
-    @State private var hover = false
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .foregroundStyle(hover ? Color.white : Color.primary)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 4).fill(hover ? Color.accentColor : .clear))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 6)
-        .onHover { hover = $0 }
+        .padding(.horizontal, MetalSpace.s8)
     }
 }
 
@@ -184,19 +193,16 @@ struct PanelEmpty: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 28)).foregroundStyle(.secondary)
-            Text(t("还没有接入任何应用", "No apps connected yet")).fontWeight(.medium)
-            Text(t("接入 Claude Code、Codex、Antigravity，它们就能互相派活。", "Connect Claude Code, Codex or Antigravity so they can hand each other tasks."))
-                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button(t("接入…", "Connect…")) {
-                NSApp.keyWindow?.close()
+        MetalEmptyState(t("还没有接入任何应用", "No apps connected yet"),
+                        description: t("接入 Claude Code、Codex、Antigravity，它们就能互相派活。",
+                                       "Connect Claude Code, Codex or Antigravity so they can hand each other tasks."),
+                        icon: .group) {
+            MetalButton(t("接入…", "Connect…"), icon: .plus, cap: .primary) {
+                model.closePanel?()
                 model.openWindow?("settings")
-                NSApp.activate(ignoringOtherApps: true)
             }
-            .buttonStyle(.borderedProminent).padding(.top, 4)
         }
-        .padding(20)
+        .padding(MetalSpace.s16)
         .frame(maxWidth: .infinity)
     }
 }
@@ -206,45 +212,15 @@ struct PanelFailed: View {
     let message: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(t("连不上 agentama 的后台服务", "Cannot reach agentama's background service"), systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange).fontWeight(.medium)
-            Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(6).textSelection(.enabled)
-            Button(t("重试", "Retry")) { model.retry() }
+        VStack(alignment: .leading, spacing: MetalSpace.s8) {
+            HStack(spacing: MetalSpace.s6) {
+                MetalIcon(.warning, size: 16).foregroundStyle(Tint.orange)
+                Text(t("连不上 agentama 的后台服务", "Cannot reach agentama's background service")).metalType(MetalType.title).ink(.primary)
+            }
+            Text(message).metalType(MetalType.meta).ink(.secondary).lineLimit(6).textSelection(.enabled)
+            MetalButton(t("重试", "Retry"), icon: .retry, size: .compact) { model.retry() }
         }
-        .padding(14)
+        .padding(.horizontal, MetalSpace.s16)
+        .padding(.bottom, MetalSpace.s12)
     }
-}
-
-// ───────────────────────── shared bits
-
-func statusColor(_ s: String) -> Color {
-    switch s {
-    case "busy": return .blue
-    case "idle": return .green
-    case "listening": return .teal
-    default: return .gray
-    }
-}
-
-/// How a task's status looks: a symbol and a tint.
-struct TaskLook {
-    let symbol: String
-    let tint: Color
-
-    init(_ task: TaskInfo) {
-        switch task.status {
-        case "queued": (symbol, tint) = ("clock", .secondary)
-        case "working" where task.toAgent == "human": (symbol, tint) = ("exclamationmark.bubble.fill", .orange)
-        case "working": (symbol, tint) = ("arrow.triangle.2.circlepath", .blue)
-        case "done": (symbol, tint) = ("checkmark.circle.fill", .green)
-        case "failed": (symbol, tint) = ("xmark.octagon.fill", .red)
-        default: (symbol, tint) = ("minus.circle", .secondary)
-        }
-    }
-}
-
-/// A task's first line as plain text: Markdown markers (`#`, `**`, list bullets) left out.
-func firstLine(_ s: String) -> String {
-    MarkdownBlock.plainFirstLine(s)
 }

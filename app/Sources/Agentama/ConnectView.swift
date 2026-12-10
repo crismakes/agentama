@@ -1,4 +1,5 @@
 import AppKit
+import MetalUI
 import SwiftUI
 
 /// The settings window: the apps (one-click connect) and general information about agentama.
@@ -6,11 +7,34 @@ struct SettingsView: View {
     @State private var tab = "apps"
 
     var body: some View {
-        TabView(selection: $tab) {
-            OnboardView().tabItem { Label(t("应用", "Apps"), systemImage: "square.grid.2x2") }.tag("apps")
-            GeneralSettings().tabItem { Label(t("通用", "General"), systemImage: "gearshape") }.tag("general")
+        ZStack {
+            PageBackground()
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    MetalLabel(t("设置", "Settings"), style: .engraved)
+                    Spacer()
+                }
+                .frame(height: titleStrip)
+                MetalTabs(t("设置", "Settings"), selection: $tab, options: [
+                    MetalTab("apps", title: t("应用", "Apps")),
+                    MetalTab("general", title: t("通用", "General")),
+                ]) { tab in
+                    ScrollView {
+                        Group {
+                            if tab == "apps" { OnboardView() } else { GeneralSettings() }
+                        }
+                        .padding(.horizontal, MetalSpace.s24)
+                        .padding(.vertical, MetalSpace.s20)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(.horizontal, MetalSpace.s24)
+                .padding(.top, MetalSpace.s4)
+            }
+            .ignoresSafeArea(.container, edges: .top) // the strip is the title bar
         }
-        .padding(.top, 8)
+        .frame(minWidth: 540, minHeight: 460)
     }
 }
 
@@ -20,53 +44,52 @@ struct GeneralSettings: View {
     @State private var languageError: String?
 
     var body: some View {
-        Form {
-            Section {
-                Picker(t("提示词语言", "Prompt language"), selection: Binding(get: { model.state.language ?? "en" }, set: setLanguage)) {
-                    Text("English").tag("en")
-                    Text("中文").tag("zh")
+        VStack(alignment: .leading, spacing: MetalSettingsMetrics.sectionGap) {
+            MetalGroup(t("Agent 之间", "Between agents")) {
+                GroupRow(t("提示词语言", "Prompt language")) {
+                    MetalRadioKeys(t("提示词语言", "Prompt language"),
+                                   selection: Binding(get: { model.state.language ?? "en" }, set: setLanguage),
+                                   options: [.init("en", "English"), .init("zh", "中文")])
+                        .disabled(model.connection != .connected)
                 }
-                .disabled(model.connection != .connected)
-            } header: {
-                Text(t("Agent 之间", "Between agents"))
             } footer: {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: MetalSpace.s4) {
                     Text(t("agentama 发给 agent 的说明和消息用这个语言，agent 之间的任务和回复也会用它写。",
                            "agentama writes its instructions and messages to agents in this language, and agents write their tasks and replies to each other in it."))
-                    if let languageError { Text(languageError).foregroundStyle(.red) }
+                    if let languageError { Text(languageError).foregroundStyle(Tint.red) }
                     else if let languageNote { Text(languageNote) }
                 }
-                .font(.footnote).foregroundStyle(.secondary)
             }
-            Section(t("后台服务", "Background service")) {
-                LabeledContent(t("状态", "Status")) {
+
+            MetalGroup(t("后台服务", "Background service")) {
+                GroupRow(t("状态", "Status")) {
                     switch model.connection {
-                    case .connected: Label(t("运行中", "Running"), systemImage: "circle.fill").foregroundStyle(.green).labelStyle(DotLabel())
-                    case .connecting: Text(t("连接中…", "Connecting…")).foregroundStyle(.secondary)
-                    case .failed: Label(t("没有运行", "Not running"), systemImage: "circle.fill").foregroundStyle(.red).labelStyle(DotLabel())
+                    case .connected: MetalStatusBadge(t("运行中", "Running"), led: .live, tone: .quiet)
+                    case .connecting: MetalStatusBadge(t("连接中", "Connecting"), led: .waiting, tone: .quiet, gesture: .breathe)
+                    case .failed: MetalStatusBadge(t("没有运行", "Not running"), led: .failed, tone: .quiet)
                     }
                 }
-                LabeledContent(t("地址", "Address")) { Text(model.state.hubUrl ?? model.client.base.absoluteString).textSelection(.enabled) }
+                GroupRule()
+                GroupRow(t("地址", "Address")) {
+                    Text(model.state.hubUrl ?? model.client.base.absoluteString).metalType(MetalType.readout).ink(.secondary).textSelection(.enabled)
+                }
                 if let path = model.state.configPath {
-                    LabeledContent(t("配置文件", "Config file")) {
-                        HStack {
-                            Text((path as NSString).abbreviatingWithTildeInPath).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
-                            Button(t("在访达中显示", "Show in Finder")) { reveal(path) }.buttonStyle(.link)
-                        }
+                    GroupRule()
+                    GroupRow(t("配置文件", "Config file"), detail: (path as NSString).abbreviatingWithTildeInPath) {
+                        MetalButton(t("在访达中显示", "Show in Finder"), size: .compact) { reveal(path) }
                     }
                 }
-                LabeledContent(t("日志", "Log")) {
-                    Button(t("在访达中显示", "Show in Finder")) { reveal(model.hubProcess.logFile.path) }.buttonStyle(.link)
+                GroupRule()
+                GroupRow(t("日志", "Log")) {
+                    MetalButton(t("在访达中显示", "Show in Finder"), size: .compact) { reveal(model.hubProcess.logFile.path) }
                 }
             }
-            Section {
-                HStack {
-                    Spacer()
-                    Button(t("退出 agentama", "Quit agentama")) { NSApp.terminate(nil) }
-                }
+
+            HStack {
+                Spacer()
+                MetalButton(t("退出 agentama", "Quit agentama"), icon: .close) { NSApp.terminate(nil) }
             }
         }
-        .formStyle(.grouped)
     }
 
     private func setLanguage(_ language: String) {
@@ -92,12 +115,38 @@ struct GeneralSettings: View {
     }
 }
 
-/// A small colored dot before the text.
-struct DotLabel: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 5) {
-            configuration.icon.font(.system(size: 7))
-            configuration.title.foregroundStyle(.primary)
+/// A sheet's frame: MetalUI's page, its content, and a Close key at the bottom.
+struct SheetFrame<Content: View>: View {
+    let close: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ZStack {
+            PageBackground()
+            VStack(spacing: 0) {
+                content()
+                MetalRule(.horizontal).padding(.horizontal, MetalSpace.s12)
+                HStack {
+                    Spacer()
+                    MetalButton(t("关闭", "Close"), action: close).keyboardShortcut(.cancelAction)
+                }
+                .padding(MetalSpace.s12)
+            }
+        }
+        .frame(width: 600, height: 560)
+    }
+}
+
+/// A numbered step's heading.
+struct StepTitle: View {
+    let n: Int
+    let title: String
+    init(_ n: Int, _ title: String) { self.n = n; self.title = title }
+
+    var body: some View {
+        HStack(spacing: MetalSpace.s8) {
+            MetalKbd("\(n)", size: .small)
+            Text(title).metalType(MetalType.title).ink(.primary)
         }
     }
 }
@@ -159,55 +208,50 @@ struct AddAgentView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(t("添加一个 agent", "Add an agent")).font(.title2)
+            VStack(alignment: .leading, spacing: MetalSpace.s16) {
+                Text(t("添加一个 agent", "Add an agent")).metalType(MetalType.display).ink(.primary)
 
-                step(1, t("它在哪个 App 里", "Which app it lives in"))
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
+                StepTitle(1, t("它在哪个 App 里", "Which app it lives in"))
+                VStack(spacing: MetalSpace.s2) {
                     ForEach(Kind.allCases) { k in
                         Button { pick(k) } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(k.title).fontWeight(.medium)
-                                Text(badge(k)).font(.caption).foregroundStyle(.secondary)
+                            MetalRow(.list, selected: kind == k) {
+                                AppIcon(app: k.appKey, size: 20)
+                            } text: {
+                                Text(k.title).metalType(MetalType.ui).ink(.primary)
+                            } trail: {
+                                Text(badge(k)).metalType(MetalType.meta).ink(.tertiary)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(kind == k ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05)))
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                Text(kind.detail).font(.callout).foregroundStyle(.secondary)
+                Text(kind.detail).metalType(MetalType.body).ink(.secondary)
 
                 if kind == .codex || kind == .antigravity {
-                    step(2, t("选它的对话", "Pick its conversation"))
+                    StepTitle(2, t("选它的对话", "Pick its conversation"))
                     conversationPicker
                 } else if kind == .claudeHeadless {
-                    step(2, t("项目目录", "Project folder"))
+                    StepTitle(2, t("项目目录", "Project folder"))
                     HStack {
-                        TextField("~/Projects/app", text: $cwd)
-                        Button(t("选择…", "Choose…")) { chooseFolder() }
+                        MetalTextField(placeholder: "~/Projects/app", text: $cwd, mono: true)
+                        MetalButton(t("选择…", "Choose…"), size: .compact) { chooseFolder() }
                     }
                 }
 
-                step(kind == .codex || kind == .antigravity || kind == .claudeHeadless ? 3 : 2, t("名字", "Name"))
-                TextField(t("名字（字母、数字、- 或 _）", "Name (letters, digits, - or _)"), text: $name).frame(width: 220)
+                StepTitle(kind == .codex || kind == .antigravity || kind == .claudeHeadless ? 3 : 2, t("名字", "Name"))
+                MetalTextField(placeholder: t("名字（字母、数字、- 或 _）", "Name (letters, digits, - or _)"), text: $name).frame(width: 240)
 
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error { Text(error).metalType(MetalType.body).foregroundStyle(Tint.red) }
                 HStack {
                     Spacer()
-                    Button(t("添加", "Add")) { add() }
-                        .buttonStyle(.borderedProminent)
+                    MetalButton(t("添加", "Add"), icon: .plus, cap: .primary) { add() }
                         .disabled(!canAdd)
                 }
             }
-            .padding(20)
+            .padding(MetalSpace.s24)
         }
         .task { await load() }
-    }
-
-    private func step(_ n: Int, _ title: String) -> some View {
-        Text("\(n). \(title)").font(.headline)
     }
 
     private func badge(_ k: Kind) -> String {
@@ -219,36 +263,24 @@ struct AddAgentView: View {
     }
 
     private var conversationPicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: MetalSpace.s8) {
             HStack {
-                TextField(t("搜索", "Search"), text: $search)
-                Button { Task { await loadChoices() } } label: { Image(systemName: "arrow.clockwise") }
+                MetalTextField(placeholder: t("搜索", "Search"), text: $search)
+                MetalIconButton(t("刷新", "Refresh"), icon: .retry) { Task { await loadChoices() } }
+                    .help(t("刷新", "Refresh"))
             }
             if loading {
-                ProgressView().frame(maxWidth: .infinity)
+                Waiting(text: t("正在读取对话…", "Reading conversations…")).frame(maxWidth: .infinity)
             } else if let listError {
-                Text(listError).foregroundStyle(.secondary)
+                Text(listError).metalType(MetalType.body).ink(.secondary)
             } else {
                 let shown = choices.filter { search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) || $0.subtitle.localizedCaseInsensitiveContains(search) }
-                VStack(spacing: 2) {
+                VStack(spacing: MetalSpace.s2) {
                     ForEach(shown.prefix(40)) { c in
-                        Button { session = c.id } label: {
-                            HStack {
-                                Image(systemName: session == c.id ? "checkmark.circle.fill" : "circle").foregroundStyle(session == c.id ? Color.accentColor : .secondary)
-                                VStack(alignment: .leading) {
-                                    Text(c.title).lineLimit(1)
-                                    Text(c.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer()
-                                if let u = c.updated { Text(Labels.ago(Date(timeIntervalSince1970: u / 1000))).font(.caption).foregroundStyle(.secondary) }
-                            }
-                            .padding(.vertical, 5).padding(.horizontal, 8)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(session == c.id ? Color.accentColor.opacity(0.12) : .clear))
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+                        Button { session = c.id } label: { ChoiceRow(choice: c, selected: session == c.id) }
+                            .buttonStyle(.plain)
                     }
-                    if shown.isEmpty { Text(t("没有找到对话。", "No conversations found.")).foregroundStyle(.secondary) }
+                    if shown.isEmpty { Text(t("没有找到对话。", "No conversations found.")).metalType(MetalType.body).ink(.secondary) }
                 }
             }
         }
@@ -342,6 +374,27 @@ struct AddAgentView: View {
     }
 }
 
+/// One conversation to pick.
+private struct ChoiceRow: View {
+    let choice: AddAgentView.Choice
+    let selected: Bool
+
+    var body: some View {
+        MetalRow(.list, selected: selected) {
+            MetalIcon(selected ? .check : .note, size: 16).ink(selected ? .primary : .tertiary)
+        } text: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(choice.title).metalType(MetalType.ui).ink(.primary).lineLimit(1)
+                Text(choice.subtitle).metalType(MetalType.meta).ink(.tertiary).lineLimit(1)
+            }
+        } trail: {
+            if let u = choice.updated {
+                Text(Labels.ago(Date(timeIntervalSince1970: u / 1000))).metalType(MetalType.meta).ink(.tertiary)
+            }
+        }
+    }
+}
+
 // ───────────────────────── one agent
 
 struct AgentConnectView: View {
@@ -351,45 +404,46 @@ struct AgentConnectView: View {
     @State private var note: String?
     @State private var error: String?
     @State private var confirmRemove = false
+    @State private var showText = false
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(agent.id).font(.title2)
-                    Text(Labels.app(agent.app)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: MetalSpace.s20) {
+                HStack(alignment: .center, spacing: MetalSpace.s8) {
+                    Text(agent.id).metalType(MetalType.display).ink(.primary)
+                    Text(Labels.app(agent.app)).metalType(MetalType.ui).ink(.secondary)
                     Spacer()
-                    Text(Labels.status(agent.status)).foregroundStyle(statusColor(agent.status))
+                    MetalStatusBadge(Labels.status(agent.status), led: AgentLamp(agent).kind, tone: .quiet, gesture: AgentLamp(agent).gesture)
                 }
                 if let s = agent.session {
-                    HStack {
-                        Text(t("对话", "Conversation")).foregroundStyle(.secondary)
-                        Text(s).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                        Button(t("打开", "Open")) { model.openConversation(agent: agent.id, session: s) }.buttonStyle(.link)
+                    HStack(spacing: MetalSpace.s8) {
+                        MetalLabel(t("对话", "Conversation"), style: .engraved)
+                        Text(s).metalType(MetalType.readout).ink(.secondary).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                        MetalButton(t("打开", "Open"), icon: .external, size: .compact) { model.openConversation(agent: agent.id, session: s) }
                     }
                 }
                 if let g = guide {
                     mcpStep(g)
                     instructionsStep(g)
                 } else {
-                    ProgressView()
+                    Waiting(text: t("正在读取…", "Loading…"))
                 }
-                if let note { Text(note).foregroundStyle(.green) }
-                if let error { Text(error).foregroundStyle(.red) }
+                if let note { Text(note).metalType(MetalType.body).foregroundStyle(Tint.green) }
+                if let error { Text(error).metalType(MetalType.body).foregroundStyle(Tint.red).textSelection(.enabled) }
 
-                Divider()
+                MetalRule(.horizontal)
                 HStack {
                     Spacer()
-                    Button(t("移除", "Remove"), role: .destructive) { confirmRemove = true }
+                    MetalButton(t("移除", "Remove"), icon: .trash, cap: .destructive, size: .compact) { confirmRemove = true }
                 }
             }
-            .padding(20)
+            .padding(MetalSpace.s24)
         }
-        .task {
-            await loadGuide()
-        }
-        .confirmationDialog(t("移除 \(agent.id)？它还没完成的任务会标记为失败。", "Remove \(agent.id)? Its open tasks will fail."), isPresented: $confirmRemove) {
-            Button(t("移除", "Remove"), role: .destructive) { run { try await model.client.removeAgent(agent.id) } }
+        .task { await loadGuide() }
+        .metalAlertDialog(t("移除 \(agent.id)？", "Remove \(agent.id)?"),
+                          message: t("它还没完成的任务会标记为失败。", "Its open tasks will fail."),
+                          isPresented: $confirmRemove, confirm: t("移除", "Remove"), cancel: t("取消", "Cancel")) {
+            run { try await model.client.removeAgent(agent.id) }
         }
     }
 
@@ -409,45 +463,46 @@ struct AgentConnectView: View {
         }
     }
 
+    private func hint(_ s: String) -> some View {
+        Text(s).metalType(MetalType.body).ink(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder
     private func mcpStep(_ g: ConnectGuide) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: MetalSpace.s8) {
             HStack {
-                Text(t("1. 让它能用 agentama 的工具", "1. Give it agentama's tools")).font(.headline)
+                StepTitle(1, t("让它能用 agentama 的工具", "Give it agentama's tools"))
                 Spacer()
                 if g.mcp.kind == "auto" {
-                    Text(t("不需要操作", "nothing to do")).foregroundStyle(.secondary)
+                    MetalStatusBadge(t("不需要操作", "Nothing to do"), led: .off, tone: .quiet)
                 } else if let seen = agent.mcpSeenAt {
-                    Label(t("已连接", "Connected") + " · " + Labels.ago(Date(timeIntervalSince1970: seen / 1000)), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    MetalStatusBadge(t("已连接", "Connected") + " · " + Labels.ago(Date(timeIntervalSince1970: seen / 1000)), led: .live, tone: .quiet)
                 } else {
-                    Label(t("还没连上", "Not connected yet"), systemImage: "circle.dashed").foregroundStyle(.orange)
+                    MetalStatusBadge(t("还没连上", "Not connected yet"), led: .waiting, tone: .quiet, gesture: .breathe)
                 }
             }
             switch g.mcp.kind {
             case "auto":
-                Text(t("agentama 每次在后台运行它时会自动带上工具。", "agentama passes the tools on each background run.")).foregroundStyle(.secondary)
+                hint(t("agentama 每次在后台运行它时会自动带上工具。", "agentama passes the tools on each background run."))
             case "command":
                 CodeBox(text: g.mcp.command ?? "")
-                Text(g.mcp.where == "project"
+                hint(g.mcp.where == "project"
                      ? t("在你的项目目录里运行这条命令（只对该项目生效；对所有项目生效就加 -s user）。之后新开的对话就能用。",
                          "Run it in your project folder (that project only; add -s user for all). New conversations get the tools.")
                      : t("运行一次即可。已经开着的对话可能要重启 App 才能用上。", "Run it once. Open conversations may need an app restart."))
-                    .font(.callout).foregroundStyle(.secondary)
             case "json":
                 CodeBox(text: g.mcp.json ?? "")
-                Text(t("要写进 \(g.mcp.file ?? "")。Antigravity 会自动读到；它第一次调用 agentama 的工具时，会在对话里请你批准一次。",
+                hint(t("要写进 \(g.mcp.file ?? "")。Antigravity 会自动读到；它第一次调用 agentama 的工具时，会在对话里请你批准一次。",
                        "This goes into \(g.mcp.file ?? ""). Antigravity picks it up by itself; the first time it calls an agentama tool, it asks for your approval in the conversation."))
-                    .font(.callout).foregroundStyle(.secondary)
-                Text(t("这个文件对所有对话生效，所以一台电脑上只有一个 Antigravity agent 能用自己的名字发消息。",
+                hint(t("这个文件对所有对话生效，所以一台电脑上只有一个 Antigravity agent 能用自己的名字发消息。",
                        "The file applies to every conversation, so only one Antigravity agent per Mac can send as itself."))
-                    .font(.callout).foregroundStyle(.secondary)
             default:
-                Text(t("在它的 MCP 设置里添加下面任一种：", "Add one of these in its MCP settings:")).foregroundStyle(.secondary)
+                hint(t("在它的 MCP 设置里添加下面任一种：", "Add one of these in its MCP settings:"))
                 CodeBox(text: g.mcpUrl)
                 if let s = g.mcp.stdio { CodeBox(text: s) }
             }
             if g.mcp.installable == true {
-                Button(t("帮我完成这一步", "Do it for me")) {
+                MetalButton(t("帮我完成这一步", "Do It for Me"), cap: .primary, size: .compact) {
                     run {
                         let done = try await model.client.installMcp(agent.id)
                         note = agent.app == "codex"
@@ -457,10 +512,9 @@ struct AgentConnectView: View {
                 }
             }
             if agent.app == "codex" {
-                Text(t("Codex 默认每次调用 agentama 工具前都会问你。想让它直接调用（发任务、回复都不再等你点），可以关掉这个确认：只影响 agentama 的工具，之后可在 ~/.codex/config.toml 里删掉 default_tools_approval_mode 改回来。",
+                hint(t("Codex 默认每次调用 agentama 工具前都会问你。想让它直接调用（发任务、回复都不再等你点），可以关掉这个确认：只影响 agentama 的工具，之后可在 ~/.codex/config.toml 里删掉 default_tools_approval_mode 改回来。",
                        "Codex asks you before every agentama tool call. To let it call them directly (sending and replying no longer wait for your click), turn that confirmation off. It applies to agentama's tools only; remove default_tools_approval_mode from ~/.codex/config.toml to undo."))
-                    .font(.callout).foregroundStyle(.secondary)
-                Button(t("不再逐次询问", "Stop asking each time")) {
+                MetalButton(t("不再逐次询问", "Stop Asking Each Time"), size: .compact) {
                     run {
                         let done = try await model.client.allowTools(agent.id)
                         note = t("已设置。请退出并重新打开 Codex 生效。", done)
@@ -472,48 +526,26 @@ struct AgentConnectView: View {
 
     @ViewBuilder
     private func instructionsStep(_ g: ConnectGuide) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(t("2. 告诉它怎么用 agentama", "2. Tell it how agentama works")).font(.headline)
+        VStack(alignment: .leading, spacing: MetalSpace.s8) {
+            StepTitle(2, t("告诉它怎么用 agentama", "Tell it how agentama works"))
             switch g.instructions.how {
             case "send":
-                Text(t("点按钮，agentama 把说明作为一条消息发进它的对话。", "agentama sends the instructions into its conversation as a message."))
-                    .font(.callout).foregroundStyle(.secondary)
-                Button(t("发送到它的对话里", "Send into its conversation")) {
+                hint(t("点按钮，agentama 把说明作为一条消息发进它的对话。", "agentama sends the instructions into its conversation as a message."))
+                MetalButton(t("发送到它的对话里", "Send into Its Conversation"), icon: .send, cap: .primary, size: .compact) {
                     run {
                         try await model.client.sendInstructions(agent.id)
                         note = t("已发送，等它回复后就生效。", "Sent; it takes effect once it has answered.")
                     }
                 }
                 .disabled(agent.status == "busy")
-                DisclosureGroup(t("查看说明内容", "Show the text")) { CodeBox(text: g.instructions.text) }
+                MetalAccordion(t("查看说明内容", "Show the text"), expanded: $showText) { CodeBox(text: g.instructions.text) }
             case "file":
-                Text(t("把下面这段加进 ", "Add this to ") + [g.instructions.cwd, g.instructions.file].compactMap { $0 }.joined(separator: "/") + t("：", ":"))
-                    .font(.callout).foregroundStyle(.secondary)
+                hint(t("把下面这段加进 ", "Add this to ") + [g.instructions.cwd, g.instructions.file].compactMap { $0 }.joined(separator: "/") + t("：", ":"))
                 CodeBox(text: g.instructions.text)
             default:
-                Text(t("把下面这段发给它", "Send this to it") + (g.instructions.file.map { t("（或加进 \($0)）", " (or add it to \($0))") } ?? "") + t("：", ":"))
-                    .font(.callout).foregroundStyle(.secondary)
+                hint(t("把下面这段发给它", "Send this to it") + (g.instructions.file.map { t("（或加进 \($0)）", " (or add it to \($0))") } ?? "") + t("：", ":"))
                 CodeBox(text: g.instructions.text)
             }
         }
-    }
-}
-
-struct CodeBox: View {
-    let text: String
-    @State private var copied = false
-
-    var body: some View {
-        HStack(alignment: .top) {
-            Text(text).font(.system(.callout, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-                copied = true
-            } label: { Text(copied ? t("已复制", "Copied") : t("复制", "Copy")) }
-                .controlSize(.small)
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
     }
 }

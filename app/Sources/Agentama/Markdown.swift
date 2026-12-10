@@ -1,3 +1,4 @@
+import MetalUI
 import SwiftUI
 
 /// One block of Markdown as agents write it. Tables stay monospaced text: wide ones scroll instead of wrapping.
@@ -108,12 +109,13 @@ enum MarkdownBlock: Equatable {
     }
 }
 
-/// Renders Markdown text (task texts and answers).
+/// Renders Markdown text (task texts and answers) in MetalUI's type roles and inks.
 struct MarkdownView: View {
     let source: String
+    @Environment(\.metalColorway) private var colorway
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: MetalSpace.s8) {
             ForEach(Array(MarkdownBlock.parse(source).enumerated()), id: \.offset) { _, block in
                 view(for: block)
             }
@@ -126,35 +128,36 @@ struct MarkdownView: View {
         switch block {
         case let .heading(level, text):
             Text(MarkdownBlock.inline(text))
-                .font(level == 1 ? .title3 : level == 2 ? .headline : .body)
-                .fontWeight(.semibold)
-                .padding(.top, 4)
+                .metalType(level == 1 ? MetalType.display : level == 2 ? MetalType.title : MetalType.ui)
+                .ink(.primary)
+                .padding(.top, MetalSpace.s4)
         case let .paragraph(text):
-            Text(MarkdownBlock.inline(text)).fixedSize(horizontal: false, vertical: true)
+            Text(MarkdownBlock.inline(text)).metalType(MetalType.body).ink(.primary).fixedSize(horizontal: false, vertical: true)
         case let .item(indent, marker, text):
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(marker).foregroundStyle(.secondary).monospacedDigit()
-                Text(MarkdownBlock.inline(text)).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: MetalSpace.s6) {
+                Text(marker).metalType(MetalType.body).ink(.tertiary).monospacedDigit()
+                Text(MarkdownBlock.inline(text)).metalType(MetalType.body).ink(.primary).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, CGFloat(indent) * 16)
         case let .quote(text):
-            HStack(alignment: .top, spacing: 8) {
-                RoundedRectangle(cornerRadius: 1).fill(Color.secondary.opacity(0.4)).frame(width: 3)
-                Text(MarkdownBlock.inline(text)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: MetalSpace.s8) {
+                RoundedRectangle(cornerRadius: 1).fill(colorway.tokens.rule.color).frame(width: 3)
+                Text(MarkdownBlock.inline(text)).metalType(MetalType.body).ink(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         case let .code(text):
-            Text(text)
-                .font(.system(.callout, design: .monospaced))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+            MetalWell(.field) {
+                Text(text)
+                    .metalType(MetalType.code).ink(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(MetalSpace.s12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         case let .table(text):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(text).font(.system(.callout, design: .monospaced)).fixedSize()
+                Text(text).metalType(MetalType.code).ink(.primary).fixedSize()
             }
         case .rule:
-            Divider()
+            MetalRule(.horizontal)
         }
     }
 }

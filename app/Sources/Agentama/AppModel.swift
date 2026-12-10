@@ -21,8 +21,10 @@ final class AppModel: ObservableObject {
     let client: HubClient
     let hubProcess = HubProcess()
     let notifier = Notifier()
-    /// Opens a window scene by id; set by the menu bar label, which always exists.
+    /// Opens a window by id (board, settings); set by the app delegate.
     var openWindow: ((String) -> Void)?
+    /// Closes the menu bar panel; set by the app delegate.
+    var closePanel: (() -> Void)?
 
     private var started = false
     private var refreshTask: Task<Void, Never>?

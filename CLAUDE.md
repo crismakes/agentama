@@ -80,14 +80,23 @@ bar app shows the board and notifies the human.
 - `src/discover.ts` — local, read-only probes for the setup window: installed apps, Codex threads (`state_*.sqlite`,
   fallback `session_index.jsonl`), Antigravity conversations (its local API)
 - `src/cli/index.ts` — `agentama` CLI (alias `tama`); `templates/agent.md` (`agent.zh.md`) — the instruction block every agent gets
-- `app/` — SwiftUI menu bar app (`MenuBarExtra`, macOS 13+), following the Mac's own patterns (decided 2026-12-08):
-  a narrow translucent panel (agent dots, needs you / in progress / recently finished, menu-style rows), a board
-  window as a three-pane split view (filters and agents · task list · task detail with reply and cancel), a
-  settings window (Apps: one-click connect as a grouped form with the apps' own icons, agents added by hand
-  behind a sheet; General: service status, config, log). Native notifications from SSE. Starts
+- `app/` — SwiftUI menu bar app (macOS 14+) drawn with MetalUI (decided 2026-12-10, replacing "the Mac's own
+  patterns" of 2026-12-08: the owner liked https://metalui.dev, "Soft Hardware"; colorway follows light/dark mode).
+  AppKit shell, SwiftUI inside: an `NSStatusItem` with a MetalUI glyph and a borderless panel that draws its own
+  frosted surface (`StatusBar.swift`; agent lamps, needs you / in progress / recently finished), a board window
+  (filters and agents · task list plate · task detail plate with reply and cancel; ↑/↓ and ⌫ in the list) and a
+  settings window (Apps: one-click connect with the apps' own icons, agents added by hand behind a sheet; General:
+  prompt language, service status, config, log), both `NSWindow`s with a hidden title bar (`AgentamaApp.swift`).
+  `Theme.swift` has what MetalUI's Swift port lacks (one-line field, row groups, code box; its sidebar, split pane,
+  sheet and textarea are still placeholders there). Native notifications from SSE. Starts
   `agentama serve --no-notify` if nothing answers; `app/build.sh` makes `build/agentama.app` (ad-hoc signed).
-  Dev flags: `--open board|settings|panel` (panel = the menu bar panel in a window), `--task <id>`.
-  zh when the system prefers Chinese, en otherwise.
+  MetalUI 0.5.1 is alpha and pinned: `app/fetch-metalui.sh` clones it into `app/.metalui` (git-ignored) and applies
+  `app/patches/metalui-0.5.1.patch` (one expression Swift 6.3 cannot type-check; resources looked up in
+  Contents/Resources, since SwiftPM's `Bundle.module` only looks at the .app root, which signing refuses);
+  `build.sh` copies the resource bundle there and compiles MetalUI's icon catalog with `actool` (Xcode), which
+  `swift build` alone does not. Drop the patch once upstream fixes both.
+  Dev flags: `--open board|settings|panel|menu` (panel = the menu bar panel in a window, menu = the real panel),
+  `--task <id>`, `--appearance light|dark`. zh when the system prefers Chinese, en otherwise.
 - `test/` — unit tests with fake drivers; e2e over HTTP/MCP with simulated Codex rollout and CLI agents
 
 ## Commands

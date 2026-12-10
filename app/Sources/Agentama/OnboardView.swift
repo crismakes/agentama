@@ -1,4 +1,5 @@
 import AppKit
+import MetalUI
 import SwiftUI
 
 /// One-click setup: the apps agentama found on this Mac, each with a Connect button that adds the agent, gives the
@@ -21,130 +22,112 @@ struct OnboardView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
+        VStack(alignment: .leading, spacing: MetalSettingsMetrics.sectionGap) {
+            MetalGroup(t("应用", "Apps")) {
                 if loading && apps.isEmpty {
-                    HStack { Spacer(); ProgressView().controlSize(.small); Spacer() }
+                    Waiting(text: t("正在检测…", "Detecting…")).frame(maxWidth: .infinity).padding(MetalSpace.s16)
                 }
-                ForEach(apps) { a in row(a) }
-            } header: {
-                Text(t("应用", "Apps"))
+                ForEach(Array(apps.enumerated()), id: \.element.id) { i, a in
+                    if i > 0 { GroupRule() }
+                    row(a)
+                }
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: MetalSpace.s6) {
                     Text(t("接入后，agentama 会装好它的工具，并把用法说明写到这个应用所有对话都会读的地方。断开只删掉 agentama 写的内容。",
                            "Connecting installs agentama's tools and puts its instructions where every conversation of the app reads them. Disconnecting removes only what agentama wrote."))
-                        .foregroundStyle(.secondary)
-                    if let note { Text(note).foregroundStyle(.green) }
-                    if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+                    if let note { Text(note).foregroundStyle(Tint.green) }
+                    if let error { Text(error).foregroundStyle(Tint.red).textSelection(.enabled) }
                 }
-                .font(.caption)
-                .fixedSize(horizontal: false, vertical: true)
             }
 
             if !others.isEmpty {
-                Section(t("手动添加的", "Added by hand")) {
-                    ForEach(others) { a in otherRow(a) }
-                }
-            }
-
-            Section {
-                HStack {
-                    Button(t("手动添加…", "Add by Hand…")) { adding = true }
-                    Spacer()
-                    Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.borderless).help(t("重新检测", "Detect again"))
-                    if apps.contains(where: { $0.installed && !$0.connected }) {
-                        Button(t("全部接入", "Connect All")) { Task { await connectAll() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!working.isEmpty)
+                MetalGroup(t("手动添加的", "Added by hand")) {
+                    ForEach(Array(others.enumerated()), id: \.element.id) { i, a in
+                        if i > 0 { GroupRule() }
+                        otherRow(a)
                     }
                 }
             }
+
+            HStack(spacing: MetalSpace.s8) {
+                MetalButton(t("手动添加…", "Add by Hand…"), icon: .plus) { adding = true }
+                Spacer()
+                MetalIconButton(t("重新检测", "Detect again"), icon: .retry) { Task { await load() } }
+                    .help(t("重新检测", "Detect again"))
+                if apps.contains(where: { $0.installed && !$0.connected }) {
+                    MetalButton(t("全部接入", "Connect All"), cap: .primary) { Task { await connectAll() } }
+                        .disabled(!working.isEmpty)
+                }
+            }
         }
-        .formStyle(.grouped)
         .task { await load() }
-        .confirmationDialog(
+        .metalAlertDialog(
             t("断开 \(Labels.app(confirmDisconnect?.app ?? ""))？", "Disconnect \(Labels.app(confirmDisconnect?.app ?? ""))?"),
+            message: t("会删掉 agentama 写进去的工具配置和说明，并移除这个 agent；它还没完成的任务会标记为失败。你自己的内容不受影响。",
+                       "Removes the tool entry and instructions agentama wrote, and the agent; its open tasks are marked failed. Your own content stays."),
             isPresented: Binding(get: { confirmDisconnect != nil }, set: { if !$0 { confirmDisconnect = nil } }),
-            presenting: confirmDisconnect
-        ) { a in
-            Button(t("断开", "Disconnect"), role: .destructive) { Task { await disconnect(a.app) } }
-        } message: { _ in
-            Text(t("会删掉 agentama 写进去的工具配置和说明，并移除这个 agent；它还没完成的任务会标记为失败。你自己的内容不受影响。",
-                   "Removes the tool entry and instructions agentama wrote, and the agent; its open tasks are marked failed. Your own content stays."))
+            confirm: t("断开", "Disconnect"), cancel: t("取消", "Cancel")
+        ) {
+            if let a = confirmDisconnect { Task { await disconnect(a.app) } }
         }
         .sheet(isPresented: $adding) {
-            VStack(spacing: 0) {
+            SheetFrame(close: { adding = false }) {
                 AddAgentView { _ in adding = false }
-                Divider()
-                HStack { Spacer(); Button(t("关闭", "Close")) { adding = false }.keyboardShortcut(.cancelAction) }.padding(12)
             }
             .environmentObject(model)
-            .frame(width: 600, height: 540)
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-            VStack(spacing: 0) {
+            SheetFrame(close: { editing = nil }) {
                 if let id = editing, let a = model.agent(id) {
                     AgentConnectView(agent: a)
                 } else {
-                    Text(t("这个 agent 已移除。", "This agent was removed.")).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    MetalEmptyState(t("这个 agent 已移除。", "This agent was removed."), icon: .trash)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                Divider()
-                HStack { Spacer(); Button(t("关闭", "Close")) { editing = nil }.keyboardShortcut(.cancelAction) }.padding(12)
             }
             .environmentObject(model)
-            .frame(width: 600, height: 540)
         }
     }
 
     @ViewBuilder
     private func row(_ a: AppSetup) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            GroupRow(Labels.app(a.app), detail: detail(a)) {
                 AppIcon(app: a.app).opacity(a.installed ? 1 : 0.4)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(Labels.app(a.app))
-                    HStack(spacing: 4) {
-                        if a.connected { Circle().fill(a.live ? .green : .yellow).frame(width: 6, height: 6) }
-                        Text(detail(a))
+            } control: {
+                HStack(spacing: MetalSpace.s8) {
+                    if a.connected { MetalLED(a.live ? .live : .waiting, size: .small, gesture: a.live ? nil : .breathe) }
+                    if working.contains(a.app) {
+                        MetalSpinner(size: .small, label: t("处理中", "Working"), showDelay: 0)
+                    } else if a.connected {
+                        MetalButton(t("断开…", "Disconnect…"), size: .compact) { confirmDisconnect = a }
+                    } else if a.installed {
+                        MetalButton(t("接入", "Connect"), cap: .primary, size: .compact) { Task { await connect(a.app) } }
                     }
-                    .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if working.contains(a.app) {
-                    ProgressView().controlSize(.small)
-                } else if a.connected {
-                    Button(t("断开…", "Disconnect…")) { confirmDisconnect = a }
-                } else if a.installed {
-                    Button(t("接入", "Connect")) { Task { await connect(a.app) } }
                 }
             }
             if a.connected && !a.todo.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: MetalSpace.s4) {
                     ForEach(a.todo, id: \.self) { code in
-                        Text(todoText(code, app: a.app)).font(.caption).foregroundStyle(.secondary)
+                        Text(todoText(code, app: a.app)).metalType(MetalType.meta).ink(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if a.app == "codex", let id = a.agent {
-                        Button(t("让 Codex 调用 agentama 时不再问我", "Let Codex call agentama without asking")) { Task { await allowTools(id) } }
-                            .buttonStyle(.link).font(.caption)
+                        MetalButton(t("让 Codex 调用 agentama 时不再问我", "Let Codex call agentama without asking"), cap: .strip) { Task { await allowTools(id) } }
                     }
                 }
-                .padding(.leading, 42)
+                .padding(.leading, MetalSettingsMetrics.rowPadX + 32 + MetalSpace.s12)
+                .padding(.trailing, MetalSettingsMetrics.rowPadX)
+                .padding(.bottom, MetalSettingsMetrics.rowPadY)
             }
         }
-        .padding(.vertical, 2)
     }
 
     private func otherRow(_ a: AgentInfo) -> some View {
-        HStack(spacing: 10) {
+        GroupRow(a.id, detail: "\(Labels.app(a.app)) · \(Labels.status(a.status))") {
             AppIcon(app: a.app)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(a.id)
-                Text("\(Labels.app(a.app)) · \(Labels.status(a.status))").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(t("设置…", "Settings…")) { editing = a.id }
+        } control: {
+            MetalButton(t("设置…", "Settings…"), size: .compact) { editing = a.id }
         }
     }
 
@@ -224,9 +207,10 @@ struct OnboardView: View {
     }
 }
 
-/// The app's own icon, found by its bundle id; a symbol when it is not installed.
+/// The app's own icon, found by its bundle id; a MetalUI glyph when it is not installed.
 struct AppIcon: View {
     let app: String
+    var size: CGFloat = 32
 
     private static let bundles = [
         "claude-code": ["com.anthropic.claudefordesktop"],
@@ -236,9 +220,9 @@ struct AppIcon: View {
 
     var body: some View {
         if let url = (Self.bundles[app] ?? []).lazy.compactMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }).first {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: 32, height: 32)
+            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().frame(width: size, height: size)
         } else {
-            Image(systemName: "app.dashed").font(.system(size: 24)).foregroundStyle(.secondary).frame(width: 32, height: 32)
+            MetalIcon(app == "other" ? .more : .group, size: size * 0.7).ink(.tertiary).frame(width: size, height: size)
         }
     }
 }
