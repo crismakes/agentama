@@ -168,7 +168,7 @@ Harnesses that only launch stdio MCP servers use `agentama mcp --agent <id>`.
 
 ```text
 agentama serve [--no-notify] | init | connect <agent> | instructions <agent> | mcp --agent <id>
-agentama send --to codex,antigravity [--together] [--folder <path>] "text" | reply <task> "text" | cancel <task>
+agentama send --to codex,antigravity [--title <words>] [--together] [--folder <path>] "text" | reply <task> "text" | cancel <task>
 agentama archive [<task> …]                # finished tasks off the board; no ids: all finished ones
 agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <id>
 # tama is a short alias: tama status, tama send …

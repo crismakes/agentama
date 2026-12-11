@@ -169,13 +169,14 @@ common(
     .command("send <text...>")
     .description("Hand a task to agents (as the human by default). Their answers come back as notifications.")
     .requiredOption("--to <names>", "agent names or conversation ids, comma-separated")
+    .option("--title <words>", "a few words naming the task; names the conversation it opens")
     .option("--together", "with several agents: one notification once all have answered")
     .option("--folder <path>", "for a task that opens a new conversation: the folder to work in")
     .option("--as <agent>", "sender", HUMAN),
 ).action(async (words, opts) => {
   const r = await api(opts, "/api/tasks", {
     method: "POST",
-    body: JSON.stringify({ from: opts.as, to: String(opts.to).split(","), text: words.join(" "), together: !!opts.together, folder: opts.folder ? resolve(opts.folder) : undefined }),
+    body: JSON.stringify({ from: opts.as, to: String(opts.to).split(","), text: words.join(" "), title: opts.title, together: !!opts.together, folder: opts.folder ? resolve(opts.folder) : undefined }),
   });
   for (const t of r.tasks) console.log(`#${t.id} → ${t.to_agent}${t.to_session ? ` (${t.to_session})` : ""}`);
 });

@@ -174,7 +174,7 @@ struct PanelTasks: View {
     }
 
     private func taskRow(_ task: TaskInfo) -> some View {
-        PanelRow(title: firstLine(task.text),
+        PanelRow(title: task.name,
                  subtitle: Labels.status(of: task) + " · \(Labels.name(task.fromAgent)) → \(Labels.name(task.toAgent)) · \(Labels.ago(task.finished ?? task.created))",
                  glyph: { TaskLook(task).led }) {
             model.closePanel?()

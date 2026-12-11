@@ -54,6 +54,7 @@ export interface Texts {
     sendDesc: string;
     toDesc: string;
     textDesc: string;
+    titleDesc: string;
     togetherDesc: string;
     forTaskDesc: string;
     folderDesc: string;
@@ -126,7 +127,8 @@ const en: Texts = {
     theUser: " — the user",
     howItWorks: "How it works:",
     rules: [
-      "- send(to, text) hands a task to another agent; it is delivered into that agent's conversation. Its answer comes back to you.",
+      "- send(to, text, title) hands a task to another agent; it is delivered into that agent's conversation. Its answer comes back to you.",
+      "  title= is a few words naming the matter (\"Fix the login redirect\"): it names the new conversation, so the user can tell them apart.",
       "- to= is an agent name or a conversation id (any of that agent's conversations, also ones the user opened by hand). Several at once: to=[a, b]; with together=true you get all answers in one message.",
       "- A new task to Codex or Antigravity opens a new conversation there, in the folder of its current one (folder= to pick another).",
       "  To go on in a conversation it already has (a follow-up, a fix), send to=<that conversation id>: answers tell you which one.",
@@ -143,6 +145,7 @@ const en: Texts = {
       "By name, a new task opens a new conversation where the agent's app allows it; by conversation id, it goes on in that conversation.",
     toDesc: 'Agent name or conversation id, or several: ["codex", "review"].',
     textDesc: "What to do. Give the goal and how you will judge it done. Reference branches/commits/paths instead of pasting content.",
+    titleDesc: 'A few words naming the matter, e.g. "Fix the login redirect". It names the new conversation and the task on the board. Default: the text\'s first sentence.',
     togetherDesc: "With several agents: get all their answers in one message, once every one is done. Default: each answer as it comes.",
     forTaskDesc: "The task of yours this serves (default: your newest open task).",
     folderDesc: "Absolute path. Only for a task that opens a new conversation: work in this folder instead of the one the agent's current conversation is in.",
@@ -212,7 +215,8 @@ const zh: Texts = {
     theUser: " — 用户",
     howItWorks: "运作方式：",
     rules: [
-      "- send(to, text) 把任务交给另一个 agent；它会被投递到那个 agent 的对话里，回答会回到你这里。",
+      "- send(to, text, title) 把任务交给另一个 agent；它会被投递到那个 agent 的对话里，回答会回到你这里。",
+      "  title= 用几个字说清是什么事（“修登录跳转”）：它是新对话的名字，用户靠它分辨对话。",
       "- to= 是 agent 名字或对话 id（那个 agent 的任何对话都行，包括用户手动打开的）。同时发给多个：to=[a, b]；加 together=true 会在一条消息里收到全部回答。",
       "- 发给 Codex 或 Antigravity 的新任务会在那边打开一个新对话，文件夹与它当前对话相同（用 folder= 指定别的）。",
       "  要在它已有的对话里继续（后续、修复），发 to=<那个对话 id>：回答里会告诉你是哪一个。",
@@ -229,6 +233,7 @@ const zh: Texts = {
       "按名字发送时，如果对方的应用允许，新任务会打开一个新对话；按对话 id 发送时，在那个对话里继续。",
     toDesc: 'Agent 名字或对话 id，或多个：["codex", "review"]。',
     textDesc: "要做什么。写明目标和你怎么判断算完成。引用分支/提交/路径，不要贴内容。",
+    titleDesc: "几个字说清是什么事，例如“修登录跳转”。用作新对话的名字和看板上的任务名。默认：正文第一句。",
     togetherDesc: "发给多个 agent 时：等全部完成后在一条消息里收到所有回答。默认：每个回答一到就送来。",
     forTaskDesc: "这个任务服务于你的哪个任务（默认：你最新的未完成任务）。",
     folderDesc: "绝对路径。只用于会打开新对话的任务：在这个文件夹工作，而不是对方当前对话所在的文件夹。",

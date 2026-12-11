@@ -70,6 +70,7 @@ struct TaskDetailView: View {
             MetalRule(.horizontal).padding(.horizontal, MetalSpace.s12)
             ScrollView {
                 VStack(alignment: .leading, spacing: MetalSpace.s20) {
+                    Text(task.name).metalType(MetalType.title).ink(.primary).textSelection(.enabled)
                     VStack(alignment: .leading, spacing: MetalSpace.s8) {
                         party(t("来自", "From"), task.fromAgent, task.fromSession, task.fromPlace)
                         party(t("交给", "To"), task.toAgent, task.toSession, task.toPlace)

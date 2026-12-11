@@ -49,6 +49,8 @@ export interface SendInput {
   /** Agent ids, or conversation ids of agents. */
   to: string | string[];
   text: string;
+  /** A few words naming the matter; names the conversation a new task opens (default: the text's first sentence). */
+  title?: string;
   /** With several recipients: deliver all their replies in one message, once every one is finished. */
   together?: boolean;
   /** The task this one serves (default: the sender's newest open task). */
@@ -427,6 +429,7 @@ export class Hub extends EventEmitter {
           to_agent: agent,
           to_session: where.get(agent) ?? null,
           folder,
+          title: input.title,
           text,
           created_at: now,
         }),
@@ -686,7 +689,7 @@ export class Hub extends EventEmitter {
         text,
         intro: this.opts.intro?.(rt.id) ?? "",
         folder,
-        title: `agentama #${task.id} ${short(task.text, 40)}`,
+        title: task.title,
         lang: this.config.language,
       });
       if (rt.opening === task.id) {
@@ -714,13 +717,13 @@ export class Hub extends EventEmitter {
       const first = group[0];
       this.opts.os.notify(
         group.length > 1 ? `agentama: all ${group.length} replies are in` : `agentama: ${first.to_agent} ${first.status === "done" ? "replied" : first.status}`,
-        group.length > 1 ? short(first.text) : `#${first.id} ${short(first.result ?? "")}`,
+        group.length > 1 ? `#${first.id} ${first.title}` : `#${first.id} ${first.title} — ${short(first.result ?? "")}`,
       );
     }
     for (const t of tasks) {
       this.store.markDelivered(t.id, now);
       this.emitTask(this.store.task(t.id)!);
-      this.opts.os.notify(`agentama: ${t.from_agent} asks you`, `#${t.id} ${short(t.text)}`);
+      this.opts.os.notify(`agentama: ${t.from_agent} asks you`, `#${t.id} ${t.title}`);
     }
     this.emit("event", { type: "human_attention" });
   }

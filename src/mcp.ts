@@ -78,13 +78,14 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
       inputSchema: {
         to: z.union([z.string(), z.array(z.string())]).describe(m.toDesc),
         text: z.string().describe(m.textDesc),
+        title: z.string().optional().describe(m.titleDesc),
         together: z.boolean().optional().describe(m.togetherDesc),
         for_task: z.number().int().optional().describe(m.forTaskDesc),
         folder: z.string().optional().describe(m.folderDesc),
       },
     },
-    guard(async ({ to, text, together, for_task, folder }) => {
-      const tasks = await hub.sendAsync({ from: agentId, to, text, together, parent: for_task, folder });
+    guard(async ({ to, text, title, together, for_task, folder }) => {
+      const tasks = await hub.sendAsync({ from: agentId, to, text, title, together, parent: for_task, folder });
       const me = hub.agentView(hub.agents.get(agentId)!);
       const how = me.pushes ? m.deliveredHere : m.callWait;
       const where = (t: Task) =>

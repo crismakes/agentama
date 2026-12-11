@@ -38,6 +38,14 @@ struct TaskInfo: Codable, Identifiable, Equatable {
     /// Where each side works (folder, project, branch), when agentama could tell.
     var fromPlace: Place? = nil
     var toPlace: Place? = nil
+    /// A few words naming the matter: the sender's, else the text's first sentence (agentama fills it in).
+    var title: String? = nil
+
+    /// What the task is called on the board: its title, else the text's first line.
+    var name: String {
+        if let title, !title.isEmpty { return title }
+        return firstLine(text)
+    }
 
     var isOpen: Bool { status == "queued" || status == "working" }
     var created: Date { Date(timeIntervalSince1970: createdAt / 1000) }

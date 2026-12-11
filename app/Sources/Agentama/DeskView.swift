@@ -381,7 +381,7 @@ private struct AgentDevice: View {
 
     private var line: String {
         if let need = agent.attention { return need }
-        if agent.status == "busy", let now = current { return firstLine(now.text) }
+        if agent.status == "busy", let now = current { return now.name }
         if let last { return t("上一件 #\(last.id) · ", "Last #\(last.id) · ") + Labels.ago(last.finished ?? last.created) }
         return t("还没接过任务", "No tasks yet")
     }
@@ -589,7 +589,7 @@ struct TaskLine: View {
                 TaskLook(task).led.frame(height: 18)
             } text: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(firstLine(task.text)).metalType(MetalType.ui).ink(.primary).lineLimit(2)
+                    Text(task.name).metalType(MetalType.ui).ink(.primary).lineLimit(2)
                     HStack(spacing: MetalSpace.s4) {
                         Text(Labels.status(of: task)).lineLimit(1).fixedSize()
                         Text("·")

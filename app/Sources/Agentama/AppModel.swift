@@ -224,7 +224,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 }
             }
             if task.toAgent == "human", task.status == "working" {
-                once("ask-\(task.id)") { post(t("\(task.fromAgent) 问你 #\(task.id)", "\(task.fromAgent) asks you #\(task.id)"), Self.short(task.text), task: task.id) }
+                once("ask-\(task.id)") { post(t("\(task.fromAgent) 问你 #\(task.id)", "\(task.fromAgent) asks you #\(task.id)"), task.name, task: task.id) }
             }
         case "agent":
             guard let a = ev.agentInfo else { return }

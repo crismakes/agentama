@@ -4,7 +4,7 @@ import { builtinDrivers } from "../src/drivers/index.js";
 import type { DriverContext, DriverFactory } from "../src/drivers/types.js";
 import { Hub } from "../src/hub.js";
 import type { OsAdapter } from "../src/os.js";
-import { Store } from "../src/store.js";
+import { Store, titleFrom } from "../src/store.js";
 
 const flush = () => new Promise((r) => setImmediate(r));
 
@@ -498,6 +498,24 @@ describe("a new conversation per task", () => {
     expect(store.task(x.id)!.to_folder).toBeNull(); // q is not Claude Code: unknown
   });
 
+  it("names the new conversation by the sender's title, else the text's first sentence", async () => {
+    const t = setupOpen(team, { "d-1": "/work/app" });
+    const [t1] = t.hub.send({ from: "a", to: "d", title: "  OCR   window ", text: "The user asked for this earlier. Build the OCR window." });
+    expect(t1.title).toBe("OCR window");
+    await flush();
+    await flush();
+    expect(t.opened[0].title).toBe("OCR window");
+    expect(t.hub.taskView(t1).title).toBe("OCR window");
+  });
+
+  it("titles from the text: first sentence of the first line, without markdown, at most 40 characters", () => {
+    expect(titleFrom("## **Fix** the login. Then test it.")).toBe("Fix the login");
+    expect(titleFrom("\n\n总结 Seven 的修改。列出提交号。")).toBe("总结 Seven 的修改");
+    expect(titleFrom("Bump v1.2 to v1.3\nsecond line")).toBe("Bump v1.2 to v1.3");
+    expect(titleFrom("x".repeat(50))).toBe("x".repeat(40) + "…");
+    expect(titleFrom("anything", "  Given  title ")).toBe("Given title");
+  });
+
   it("opens one for each new task, in the folder of the current one, starting with the agent's instructions", async () => {
     const t = setupOpen(team, { "d-1": "/work/app" });
     const [t1] = t.hub.send({ from: "a", to: "d", text: "Build the OCR window" });
@@ -505,7 +523,7 @@ describe("a new conversation per task", () => {
     await flush();
     await flush();
     expect(t.opened).toHaveLength(1);
-    expect(t.opened[0]).toMatchObject({ intro: "## agentama for d", folder: "/work/app", title: `agentama #${t1.id} Build the OCR window` });
+    expect(t.opened[0]).toMatchObject({ intro: "## agentama for d", folder: "/work/app", title: "Build the OCR window" });
     expect(t.opened[0].text).toContain(`Task #${t1.id} from a`);
     expect(t.hub.sessionOf("d")).toBe("new-1");
     expect(t.store.task(t1.id)!.to_session).toBe("new-1");

@@ -28,6 +28,8 @@ export interface Task {
   from_folder: string | null;
   /** The folder the assignee's conversation works in, when known (filled in on delivery). */
   to_folder: string | null;
+  /** A few words naming the matter: the sender's, else taken from the text. Names the new conversation. */
+  title: string;
   text: string;
   status: TaskStatus;
   result: string | null;
@@ -50,7 +52,7 @@ CREATE TABLE IF NOT EXISTS tasks(
   text TEXT NOT NULL, status TEXT NOT NULL, result TEXT, result_auto INTEGER NOT NULL DEFAULT 0,
   result_seen INTEGER NOT NULL DEFAULT 0, folder TEXT,
   created_at INTEGER NOT NULL, delivered_at INTEGER, finished_at INTEGER, archived_at INTEGER,
-  from_folder TEXT, to_folder TEXT);
+  from_folder TEXT, to_folder TEXT, title TEXT);
 CREATE INDEX IF NOT EXISTS tasks_to ON tasks(to_agent, status);
 CREATE INDEX IF NOT EXISTS tasks_from ON tasks(from_agent, result_seen);
 CREATE TABLE IF NOT EXISTS agent_state(agent_id TEXT PRIMARY KEY, session TEXT, mcp_seen_at INTEGER);
@@ -69,6 +71,7 @@ function toTask(r: any): Task {
     folder: r.folder ?? null,
     from_folder: r.from_folder ?? null,
     to_folder: r.to_folder ?? null,
+    title: r.title || titleFrom(r.text),
     text: r.text,
     status: r.status,
     result: r.result ?? null,
@@ -82,7 +85,18 @@ function toTask(r: any): Task {
 }
 
 export type NewTask = Pick<Task, "parent" | "batch" | "from_agent" | "from_session" | "to_agent" | "to_session" | "text" | "created_at"> &
-  Partial<Pick<Task, "folder">>;
+  Partial<Pick<Task, "folder">> & { title?: string | null };
+
+/** A conversation's name for a task: the title the sender gave, else the text's first sentence. One line, at most 40 characters. */
+export function titleFrom(text: string, given?: string | null): string {
+  const g = (given ?? "").replace(/\s+/g, " ").trim();
+  let t = g;
+  if (!t) {
+    const line = text.split("\n").map((l) => l.replace(/^[#>*\-\s]+|\*\*/g, "").trim()).find(Boolean) ?? "";
+    t = line.split(/(?<=[。！？；!?;])|(?<=\.)\s/)[0].replace(/[。；;.]$/, "").trim();
+  }
+  return t.length > 40 ? t.slice(0, 40) + "…" : t;
+}
 
 /** Thin, synchronous persistence layer. All coordination logic lives in Hub. */
 export class Store {
@@ -100,6 +114,7 @@ export class Store {
     if (!has("tasks", "archived_at")) this.db.exec("ALTER TABLE tasks ADD COLUMN archived_at INTEGER");
     if (!has("tasks", "from_folder")) this.db.exec("ALTER TABLE tasks ADD COLUMN from_folder TEXT");
     if (!has("tasks", "to_folder")) this.db.exec("ALTER TABLE tasks ADD COLUMN to_folder TEXT");
+    if (!has("tasks", "title")) this.db.exec("ALTER TABLE tasks ADD COLUMN title TEXT");
   }
 
   close() {
@@ -121,9 +136,9 @@ export class Store {
   createTask(t: NewTask): Task {
     const res = this.db
       .prepare(
-        "INSERT INTO tasks(parent, batch, from_agent, from_session, to_agent, to_session, folder, text, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+        "INSERT INTO tasks(parent, batch, from_agent, from_session, to_agent, to_session, folder, title, text, status, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
       )
-      .run(t.parent, t.batch, t.from_agent, t.from_session, t.to_agent, t.to_session, t.folder ?? null, t.text, t.created_at);
+      .run(t.parent, t.batch, t.from_agent, t.from_session, t.to_agent, t.to_session, t.folder ?? null, titleFrom(t.text, t.title), t.text, t.created_at);
     return this.task(Number(res.lastInsertRowid))!;
   }
   task(id: number): Task | undefined {
