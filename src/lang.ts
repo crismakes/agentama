@@ -38,6 +38,8 @@ export interface Texts {
   workIn(folder: string): string;
   /** The folder is inside the conversation's workspace. */
   workInside(folder: string): string;
+  /** The folder is another git worktree of the repository the conversation's project is. */
+  workInWorktree(folder: string): string;
   // ── instruction block (templates/agent[.<lang>].md)
   deliveryNotes: Record<string, string>;
   waitNote: string;
@@ -110,6 +112,9 @@ const en: Texts = {
   codexBootstrap: "agentama opened this conversation for one task, which comes in the next message. For now, reply with just: ready",
   workIn: (f) => `Work in ${f}. It is not attached to this conversation as a workspace: use that path, and cd there for commands.`,
   workInside: (f) => `Work in ${f}.`,
+  workInWorktree: (f) =>
+    `Work in ${f}: another git worktree of this project's repository, with its own branch. It is not this conversation's workspace: use that path, and cd there for commands. ` +
+    "Commits are shared, so to only read them (a review) you can also use git here with the branch or commit ids.",
   deliveryNotes: {
     // Antigravity's model refuses unexplained system messages that ask for tool use.
     antigravity:
@@ -199,6 +204,9 @@ const zh: Texts = {
   codexBootstrap: "agentama 为一个任务打开了这个对话，任务在下一条消息里。现在只需回复：ready",
   workIn: (f) => `在 ${f} 里工作。这个文件夹没有作为工作区附加到本对话：请使用这个路径，执行命令前先 cd 过去。`,
   workInside: (f) => `在 ${f} 里工作。`,
+  workInWorktree: (f) =>
+    `在 ${f} 里工作：它是这个项目仓库的另一个 git worktree，有自己的分支，不是本对话的工作区；请使用这个路径，执行命令前先 cd 过去。` +
+    "提交是共用的，只读的话（例如审查）也可以直接在这里按分支或提交号用 git 查看。",
   deliveryNotes: {
     antigravity:
       "在 Antigravity 里它们显示为“Message from System”（agentama 用 `agentapi send-message` 投递）。" +

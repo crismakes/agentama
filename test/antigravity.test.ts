@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,6 +8,7 @@ import {
   createAntigravityDriver,
   createRpc,
   discoverServer,
+  gitMainFolder,
   pendingApproval,
   projectPlace,
   StatusTracker,
@@ -269,6 +271,41 @@ describe("antigravity projects", () => {
     // A folder inside the project: the project root is attached, the folder named.
     await t.d.openConversation({ text: "T", intro: "I", folder: "/Users/me/Projects/seven/Sources", title: "x", lang: "zh" });
     expect(t.opened[1]).toBe("p-seven/- | x | I\n\n在 /Users/me/Projects/seven/Sources 里工作。\n\nT");
+  });
+
+  it("opens a worktree kept outside the project (Codex's) in the project of its repository, naming the worktree", async () => {
+    const t = newConversationSetup({
+      placeOf: async (f) => projectPlace([SEVEN], f),
+      repoRoot: async (f) => (f.startsWith("/Users/me/.codex/worktrees/") ? "/Users/me/Projects/seven" : undefined),
+      newConversationIn: async (place, text, title) => {
+        t.opened.push(`${place.projectId}/${place.environmentId ?? "-"} | ${title} | ${text}`);
+        return "conv-new";
+      },
+    });
+    await t.d.openConversation({ text: "T", intro: "I", folder: "/Users/me/.codex/worktrees/icons/seven", title: "Review icons", lang: "zh" });
+    expect(t.session()).toBe("conv-new");
+    expect(t.opened).toHaveLength(1);
+    expect(t.opened[0]).toMatch(/^p-seven\/- \| Review icons \| I\n\n在 \/Users\/me\/\.codex\/worktrees\/icons\/seven 里工作：它是这个项目仓库的另一个 git worktree/);
+
+    // A repository Antigravity has no project for: no workspace, as before.
+    await t.d.openConversation({ text: "T", intro: "I", folder: "/elsewhere", title: "a" });
+    expect(t.opened[1]).toMatch(/^plain \| a \| I\n\nWork in \/elsewhere\. It is not attached/);
+  });
+
+  it("finds the main checkout of a linked worktree with git", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "agentama-git-")));
+    const repo = join(base, "repo");
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: base, stdio: "ignore" });
+    git("init", "-q", repo);
+    git("-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x");
+    git("-C", repo, "worktree", "add", "-q", join(base, "wt"));
+    try {
+      expect(await gitMainFolder(join(base, "wt"))).toBe(repo);
+      expect(await gitMainFolder(repo)).toBe(repo);
+      expect(await gitMainFolder(base)).toBeUndefined();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 
   it("falls back to a conversation without a workspace when the folder is in no project or the call fails", async () => {

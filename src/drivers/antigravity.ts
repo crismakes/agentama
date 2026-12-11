@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -156,6 +156,16 @@ export function projectPlace(projects: ProjectRecord[], folder: string): Project
   return best;
 }
 
+/** The repository's main checkout for a folder in a git work tree, linked worktrees included (bare repositories: none). */
+export function gitMainFolder(folder: string): Promise<string | undefined> {
+  return new Promise((done) => {
+    execFile("git", ["-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"], { timeout: 3000 }, (err, out) => {
+      const dir = err ? "" : String(out).trim();
+      done(dir.endsWith("/.git") ? dir.slice(0, -"/.git".length) : undefined);
+    });
+  });
+}
+
 export interface AntigravityApi {
   snapshot(conversationId: string): Promise<Snapshot | undefined>;
   steps(conversationId: string, offset: number): Promise<Step[]>;
@@ -164,6 +174,8 @@ export interface AntigravityApi {
   newConversation(text: string, title: string): Promise<string>;
   /** Where a folder lives in Antigravity's projects, if it does. */
   placeOf?(folder: string): Promise<ProjectPlace | undefined>;
+  /** The main folder of the git repository `folder` is in (for a linked worktree, the repository's own checkout). */
+  repoRoot?(folder: string): Promise<string | undefined>;
   /** Open a conversation in a project (and environment), its first turn `text`; returns its id. */
   newConversationIn?(place: ProjectPlace, text: string, title: string): Promise<string>;
   /** The workspace folder of a conversation, if it has one. */
@@ -360,6 +372,9 @@ export function realApi(cfg: { appDataDir: string; agentapi: string[] }): Antigr
       );
       return projectPlace(projects.filter(Boolean), folder);
     },
+    async repoRoot(folder) {
+      return gitMainFolder(folder);
+    },
     async newConversationIn(place, text, title) {
       const r = await rpc("product.v1.ConversationService/CreateConversation", {
         projectId: place.projectId,
@@ -500,9 +515,19 @@ export function createAntigravityDriver(ctx: DriverContext, api: AntigravityApi)
       // In the project (and worktree) the folder belongs to, so the conversation has it as its workspace.
       if (folder && api.placeOf && api.newConversationIn) {
         try {
-          const place = await api.placeOf(folder);
+          const target = folder.replace(/\/+$/, "");
+          let place = await api.placeOf(folder);
+          // A worktree kept elsewhere (e.g. Codex's under ~/.codex/worktrees): the project of its repository.
+          let elsewhere = false;
+          if (!place && api.repoRoot) {
+            const main = await api.repoRoot(folder).catch(() => undefined);
+            if (main && main !== target) {
+              place = await api.placeOf(main);
+              elsewhere = !!place;
+            }
+          }
           if (place) {
-            const sub = place.root === folder.replace(/\/+$/, "") ? "" : `\n\n${tx.workInside(folder)}`;
+            const sub = elsewhere ? `\n\n${tx.workInWorktree(folder)}` : place.root === target ? "" : `\n\n${tx.workInside(folder)}`;
             id = await api.newConversationIn(place, `${intro}${sub}\n\n${text}`.trim(), title);
             ctx.log(`opened conversation ${id} in ${place.root}`);
           }

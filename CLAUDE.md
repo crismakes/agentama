@@ -216,7 +216,9 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
   `agentapi new-conversation`; `send-message` works in it afterwards. Response `{conversation: {id, …}}`;
   `DeleteConversation {conversationId}`. StartCascade with `projectEnvConfig {projectId, environmentId}` also attaches
   the workspace but still drops `send-message` into the empty conversation. The driver uses CreateConversation when
-  the task's folder is a project root, an environment, or inside one; otherwise, or if it fails, `new-conversation`.
+  the task's folder is a project root, an environment, or inside one; a git worktree kept elsewhere (Codex's under
+  `~/.codex/worktrees/`) opens at the project root of its repository (`git rev-parse --git-common-dir`), the worktree
+  named in the text (2026-12-11: task #54 had landed in no project). Otherwise, or if it fails, `new-conversation`.
   `agentapi --profile` is a customization bundle (rules, skills, MCP, plugins), not a workspace.
 
 ## Next steps
