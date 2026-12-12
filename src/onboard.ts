@@ -58,16 +58,21 @@ function blockRange(text: string): [number, number] | undefined {
   return e < 0 ? undefined : [s, e + BLOCK_END.length];
 }
 
-/** Add agentama's block to a Markdown file, or replace the one already there. Other content stays as it is. */
-export function upsertBlock(file: string, body: string) {
+/**
+ * Add agentama's block to a Markdown file, or replace the one already there. Other content stays as it is.
+ * Returns whether the file changed (an identical block is left alone).
+ */
+export function upsertBlock(file: string, body: string): boolean {
   const block = `${BLOCK_START}\n${body.trim()}\n${BLOCK_END}`;
   const text = existsSync(file) ? readFileSync(file, "utf8") : "";
   const r = blockRange(text);
   let out: string;
   if (r) out = text.slice(0, r[0]) + block + text.slice(r[1]);
   else out = text.trim() ? `${text.replace(/\s*$/, "")}\n\n${block}\n` : `${block}\n`;
+  if (out === text) return false;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, out);
+  return true;
 }
 
 /** Remove agentama's block from a file. Returns whether there was one. */
@@ -95,12 +100,17 @@ export function instructionsFile(app: AppId, p: OnboardPaths): string {
   return join(antigravityPlugin(p), "rules", "AGENTS.md");
 }
 
-export function writeInstructions(app: AppId, text: string, p: OnboardPaths) {
+/** Write an app's agentama instructions. Returns whether anything changed. */
+export function writeInstructions(app: AppId, text: string, p: OnboardPaths): boolean {
   if (app !== "antigravity") return upsertBlock(instructionsFile(app, p), text);
   const dir = antigravityPlugin(p);
+  const rules = join(dir, "rules", "AGENTS.md");
+  const body = text.trim() + "\n";
+  if (existsSync(rules) && existsSync(join(dir, "plugin.json")) && readFileSync(rules, "utf8") === body) return false;
   mkdirSync(join(dir, "rules"), { recursive: true });
   writeFileSync(join(dir, "plugin.json"), JSON.stringify({ name: "agentama", description: "agentama: hand tasks to agents in other apps and get their answers back." }, null, 2) + "\n");
-  writeFileSync(join(dir, "rules", "AGENTS.md"), text.trim() + "\n");
+  writeFileSync(rules, body);
+  return true;
 }
 
 export function removeInstructions(app: AppId, p: OnboardPaths) {

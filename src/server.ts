@@ -94,6 +94,11 @@ export interface StartOptions {
   drivers?: Record<string, DriverFactory>;
   log?: (msg: string) => void;
   tickMs?: number;
+  /**
+   * Rewrite the instruction blocks already installed in the apps if they differ from what this version writes, so an
+   * update reaches every new conversation (`agentama serve`; off by default, since tests must not touch the real home).
+   */
+  refreshInstructions?: boolean;
   dbPath?: string;
   /** One-click setup: where the apps keep their files, how to run their CLIs, how to see what is installed (tests). */
   onboard?: {
@@ -183,6 +188,16 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
     await installAppMcp(app, `${url}/mcp?agent=${id}`, paths, run);
     writeInstructions(app, renderInstructions(config, id), paths);
   };
+  /** Rewrite the instruction blocks already installed in the apps; returns the apps whose block changed. */
+  const rewriteInstructions = () => {
+    const rewritten: AppId[] = [];
+    for (const app of APPS) {
+      const id = agentFor(app);
+      if (!id || !hasInstructions(app, paths)) continue;
+      if (writeInstructions(app, renderInstructions(config, id), paths)) rewritten.push(app);
+    }
+    return rewritten;
+  };
   /**
    * The language agentama writes to agents in. The instruction blocks it already put in the apps are rewritten, so
    * every conversation (also ones opened later) reads them in the new language; conversations that already read the
@@ -191,15 +206,16 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
   const setLanguage = (lang: Lang) => {
     config.language = lang;
     if (config.configPath) editConfigFile(config.configPath, (doc) => doc.set("language", lang));
-    const rewritten: AppId[] = [];
-    for (const app of APPS) {
-      const id = agentFor(app);
-      if (!id || !hasInstructions(app, paths)) continue;
-      writeInstructions(app, renderInstructions(config, id), paths);
-      rewritten.push(app);
-    }
-    return rewritten;
+    return rewriteInstructions();
   };
+  if (opts.refreshInstructions) {
+    try {
+      const updated = rewriteInstructions();
+      if (updated.length) opts.log?.(`updated the agentama instructions in: ${updated.join(", ")}`);
+    } catch (e) {
+      opts.log?.(`could not update the agentama instructions: ${(e as Error).message}`);
+    }
+  }
   const disconnectApp = async (app: AppId) => {
     removeInstructions(app, paths);
     await removeAppMcp(app, paths, run);

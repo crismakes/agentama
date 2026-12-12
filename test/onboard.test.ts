@@ -155,6 +155,39 @@ describe("one-click setup", () => {
     expect(readFileSync(join(t.paths.codexHome, "AGENTS.md"), "utf8")).toContain("You are **codex**");
   });
 
+  it("brings installed instruction blocks up to date when the service starts, and leaves current ones alone", async () => {
+    const t = await setup();
+    await t.call("POST", "/api/setup/onboard/codex");
+    await t.call("POST", "/api/setup/onboard/antigravity");
+    const codexFile = join(t.paths.codexHome, "AGENTS.md");
+    const agyFile = join(t.paths.geminiConfig, "plugins", "agentama", "rules", "AGENTS.md");
+    const current = readFileSync(codexFile, "utf8");
+    upsertBlock(codexFile, "an older version of the instructions");
+    writeFileSync(agyFile, "an older version\n");
+    await running!.close();
+
+    const start = async () => {
+      const logs: string[] = [];
+      running = await startHub(loadConfig(t.configFile), {
+        port: 0,
+        os: silentOs,
+        dbPath: ":memory:",
+        drivers: { "codex-desktop": fakePush, antigravity: fakePush },
+        onboard: { paths: t.paths, run: async () => "" },
+        refreshInstructions: true,
+        log: (m) => logs.push(m),
+      });
+      return logs;
+    };
+    expect(await start()).toContain("updated the agentama instructions in: codex, antigravity");
+    expect(readFileSync(codexFile, "utf8")).toBe(current);
+    expect(readFileSync(agyFile, "utf8")).toContain("You are **antigravity**");
+    // Claude Code was never connected: no block appears for it.
+    expect(existsSync(join(t.paths.claudeDir, "CLAUDE.md"))).toBe(false);
+    await running!.close();
+    expect((await start()).filter((m) => m.includes("instructions"))).toEqual([]);
+  });
+
   it("does nothing twice when connecting again, and keeps an agent the user named", async () => {
     const t = await setup();
     await t.call("POST", "/api/setup/onboard/codex");

@@ -86,6 +86,7 @@ export class Hub extends EventEmitter {
   private dispatchScheduled = false;
   private timer: NodeJS.Timeout | null = null;
   private started = false;
+  private stopped = false;
   private readonly maxItemChars: number;
   /** Conversations an app said are its own (e.g. opened by hand), by id: the agent they belong to. */
   private readonly foundSessions = new Map<string, string>();
@@ -232,6 +233,7 @@ export class Hub extends EventEmitter {
 
   start(tickMs = 5000) {
     this.started = true;
+    this.stopped = false;
     this.recoverInterruptedTasks();
     // Tasks from before folders were recorded: what their conversations say (no guessing for pull agents).
     for (const t of this.store.listTasks()) if (!t.from_folder || !t.to_folder) this.fillFolders(t.id, true);
@@ -261,6 +263,7 @@ export class Hub extends EventEmitter {
   async stop() {
     if (this.timer) clearInterval(this.timer);
     this.started = false;
+    this.stopped = true;
     for (const rt of this.agents.values()) await this.disposeRuntime(rt);
   }
 
@@ -583,7 +586,7 @@ export class Hub extends EventEmitter {
     this.dispatchScheduled = true;
     setImmediate(() => {
       this.dispatchScheduled = false;
-      this.dispatch();
+      if (!this.stopped) this.dispatch(); // not after stop(): the store may be closed by then
     });
   }
 

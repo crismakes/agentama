@@ -57,6 +57,10 @@ bar app shows the board and notifies the human.
   writes itself, MCP tool texts, the first message of a new conversation (all in `src/lang.ts`). The instructions
   and `whoami` also ask agents to write tasks and replies in it. Switching rewrites the instruction blocks already
   installed in the apps (`PUT /api/settings`); open conversations keep the block they read. Error messages stay English.
+- **Instructions ask for agentama only when it is needed (2026-12-12):** "call `whoami` first" made Codex call it at the
+  start of every turn, even for its own work, which looked like talking to other agents. The block and the tool text
+  now say: use the tools when a task arrives or to hand work on. `agentama serve` rewrites installed blocks that differ
+  from the current text on start, so an update reaches new conversations without reconnecting.
 - **Each task records where both sides work (decided 2026-12-09):** `from_folder` at send, `to_folder` once
   delivered; the app shows the git project and branch (`src/places.ts`, cached a minute). Codex: the thread's `cwd`;
   Antigravity: the conversation's workspace, else the folder agentama opened it in, else what earlier tasks there saw;

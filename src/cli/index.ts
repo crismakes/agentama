@@ -64,7 +64,7 @@ common(
   }
   const { systemOs } = await import("../os.js");
   const os = opts.notify === false ? { ...systemOs, notify() {} } : systemOs;
-  const running = await startHub(cfg, { port: opts.port ? Number(opts.port) : undefined, os, log: (m) => console.log(new Date().toLocaleTimeString(), m) });
+  const running = await startHub(cfg, { port: opts.port ? Number(opts.port) : undefined, os, refreshInstructions: true, log: (m) => console.log(new Date().toLocaleTimeString(), m) });
   console.log(`agentama is running at ${running.url}. Add and connect agents in the agentama menu bar app.`);
   console.log(`  config:    ${cfg.configPath}`);
   console.log(`  MCP:       ${running.url}/mcp?agent=<id>`);

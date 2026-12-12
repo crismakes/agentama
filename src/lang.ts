@@ -126,7 +126,7 @@ const en: Texts = {
     "In Claude Code you can instead run `agentama wait --agent {{agent}} --forever` as a background command; you are resumed when it exits. " +
     "All your sessions share the one identity {{agent}}: answers go to whichever session calls wait/inbox first, so use one session at a time for agentama work.",
   mcp: {
-    whoami: "Who you are on agentama, which other agents you can hand tasks to (and their conversations), and how it works. Call this first.",
+    whoami: "Who you are on agentama, which other agents you can hand tasks to (and their conversations), and how it works. Call it before handing work to another agent; work of your own needs no call.",
     youAre: (a, c) => `You are "${a}"${c ? `, in conversation ${c}` : ""}.`,
     agentsHeader: "Agents (name, app, conversation, status):",
     theUser: " — the user",
@@ -217,7 +217,7 @@ const zh: Texts = {
     "在 Claude Code 里也可以把 `agentama wait --agent {{agent}} --forever` 作为后台命令运行；它退出时你会被唤醒。" +
     "你所有的会话共用一个身份 {{agent}}：回答会交给最先调用 wait/inbox 的那个会话，所以同一时间只用一个会话处理 agentama 的工作。",
   mcp: {
-    whoami: "你在 agentama 上是谁、可以把任务交给哪些 agent（及它们的对话）、以及它怎么运作。先调用这个。",
+    whoami: "你在 agentama 上是谁、可以把任务交给哪些 agent（及它们的对话）、以及它怎么运作。要把工作交给别的 agent 之前调用；做你自己的活不用调用。",
     youAre: (a, c) => `你是 "${a}"${c ? `，在对话 ${c} 中` : ""}。`,
     agentsHeader: "Agent（名字、应用、对话、状态）：",
     theUser: " — 用户",
