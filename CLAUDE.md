@@ -68,6 +68,22 @@ bar app shows the board and notifies the human.
   `~/.claude/projects`, a guess that is wrong when two sessions write at once. Old tasks are filled in on start from
   their conversations only.
 
+- **Claude Code gets answers through hooks (decided 2026-12-13).** Claude Code sent most tasks (37 of 58 on the
+  owner's machine) but could only pull, and all its sessions shared one identity: answers went to whichever session
+  called `wait` first. Connect now also writes three hooks into `~/.claude/settings.json` (`src/hooks.ts`, a curl shim
+  at `~/.agentama/claude-code-hook.sh`): PreToolUse on `mcp__agentama__.*` adds `session` (the session id) to the call,
+  since MCP requests do not say which session calls; Stop hands the session what is waiting for it (`decision:
+  block`); Stop with `asyncRewake` long-polls `/api/hooks/claude-code/wait` and exits 2 with the answer, which wakes
+  the idle session. Pull agents' deliveries are scoped by conversation (`Scope` in hub.ts): hooks take only what is
+  the session's own (answers to tasks it sent, tasks sent to its id); a session calling inbox/wait itself also takes
+  tasks sent by name. Verified live 2026-12-13 (Claude Code 2.1.345, desktop app): the PreToolUse rewrite (on Bash),
+  the Stop block, and asyncRewake waking an idle session 35 s after its turn ended. Found then: hooks load when a
+  session starts; the desktop app did not read a worktree's `.claude/settings.local.json`; `${CLAUDE_CODE_SESSION_ID}`
+  in an MCP URL expands to nothing; Claude Code caps background wakes in a row (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`),
+  so the Stop hook does nothing while `stop_hook_active`. Not yet verified live: `updatedInput` on an MCP tool, a
+  wait longer than 5 min (hook timeout is 24 h; no maximum documented), whether a closed session's background hook
+  is stopped.
+
 ## Layout
 
 - `src/hub.ts` — all routing logic (send, reply, cancel, delivery, turn ends, wait, stale/pull alerts)
@@ -75,6 +91,8 @@ bar app shows the board and notifies the human.
 - `src/drivers/` — `pull`, `exec` (preset `claude-code`), `codex-desktop`, `antigravity` (both experimental), `manual`, `human`
 - `src/server.ts` — HTTP: `/mcp`, `/api/*` (state, tasks, agents, setup, connect, install-mcp), SSE `/api/events`;
   `src/mcp.ts` — MCP tools `whoami send reply tasks inbox wait`
+- `src/hooks.ts` — Claude Code hooks: what each does (pre-tool, stop, wait), the hook script, adding them to and
+  removing them from `~/.claude/settings.json`
 - `src/lang.ts` — every text agentama writes to agents, in en and zh
 - `src/connect.ts` — per-agent setup steps (MCP command or config entry, instructions), `installMcp` for Codex and
   Antigravity; shared by `agentama connect` and the app
@@ -237,8 +255,8 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
    codex → review → codex → claude all worked. The app's buttons were checked by screenshots, not by clicking.
    Open from that run: Codex approval waits are not detected (no rollout record for them), so no notification;
    after a hub restart `recovering` lets the next turn end (even one the user started) answer the old task.
-4. Claude Code desktop as a receiver: it can only pull (`wait`, or `agentama wait --agent X --forever` in the background).
-   Find a way to deliver into an open Claude Code desktop conversation.
+4. ~~Claude Code desktop as a receiver~~ — answers: done 2026-12-13 with hooks (see the design decision). Still open:
+   a task sent to `claude` by name has no session to go to; it waits for one to call `inbox`.
 5. ~~Rename package/CLI from agent-hub/ahub to agentama~~ — done 2026-12-08: package `agentama`, CLI `agentama` + `tama`,
    `~/.agentama/config.yaml` + `data.db` (project: `agentama.yaml` + `.agentama/data.db`); old `agent-hub.yaml` and
    `.agent-hub/hub.db` are still read and moved over on start; env `AGENTAMA_URL`/`AGENTAMA_AGENT` (old `AGENT_HUB_URL`

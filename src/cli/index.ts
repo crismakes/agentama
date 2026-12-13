@@ -227,13 +227,15 @@ common(
     .description("Block until a task or answer arrives for the agent, then print it. Exit code 3 on timeout.")
     .requiredOption("--agent <id>")
     .option("--timeout <seconds>", "give up after this long", "600")
-    .option("--forever", "keep waiting until a message arrives"),
+    .option("--forever", "keep waiting until a message arrives")
+    .option("--session <id>", "only what belongs to this conversation (a Claude Code session id), plus tasks sent by name"),
 ).action(async (opts) => {
   // One request waits at most 240 s: Node's fetch gives up on a response that takes longer than 300 s.
   const deadline = Date.now() + Number(opts.timeout) * 1000;
   for (;;) {
     const left = Math.ceil((deadline - Date.now()) / 1000);
-    const r = await api(opts, `/api/wait?agent=${encodeURIComponent(opts.agent)}&timeout=${opts.forever ? 240 : Math.max(1, Math.min(left, 240))}`);
+    const session = opts.session ? `&session=${encodeURIComponent(opts.session)}` : "";
+    const r = await api(opts, `/api/wait?agent=${encodeURIComponent(opts.agent)}&timeout=${opts.forever ? 240 : Math.max(1, Math.min(left, 240))}${session}`);
     if (r.text) {
       console.log(r.text);
       return;
@@ -245,8 +247,15 @@ common(
   }
 });
 
-common(program.command("inbox").description("Print and take what is waiting for an agent").requiredOption("--agent <id>")).action(async (opts) => {
-  const r = await api(opts, `/api/inbox?agent=${encodeURIComponent(opts.agent)}`, { method: "POST" });
+common(
+  program
+    .command("inbox")
+    .description("Print and take what is waiting for an agent")
+    .requiredOption("--agent <id>")
+    .option("--session <id>", "only what belongs to this conversation (a Claude Code session id), plus tasks sent by name"),
+).action(async (opts) => {
+  const session = opts.session ? `&session=${encodeURIComponent(opts.session)}` : "";
+  const r = await api(opts, `/api/inbox?agent=${encodeURIComponent(opts.agent)}${session}`, { method: "POST" });
   console.log(r.text || "Nothing new.");
 });
 

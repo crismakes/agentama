@@ -50,6 +50,7 @@ describe("one-click setup", () => {
       claudeJson: join(home, ".claude.json"),
       codexHome: join(home, ".codex"),
       geminiConfig: join(home, ".gemini", "config"),
+      agentamaDir: join(home, ".agentama"),
     };
     mkdirSync(paths.codexHome, { recursive: true });
     writeFileSync(join(paths.codexHome, "AGENTS.md"), "# Codex rules of the user\n");

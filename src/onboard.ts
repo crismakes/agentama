@@ -25,6 +25,8 @@ export interface OnboardPaths {
   codexHome: string;
   /** ~/.gemini/config: Antigravity's global customizations (plugins/, mcp_config.json). */
   geminiConfig: string;
+  /** agentama's own folder (~/.agentama): the hook script Claude Code runs lives there. */
+  agentamaDir: string;
 }
 
 export function defaultPaths(home = homedir()): OnboardPaths {
@@ -33,8 +35,12 @@ export function defaultPaths(home = homedir()): OnboardPaths {
     claudeJson: join(home, ".claude.json"),
     codexHome: process.env.CODEX_HOME || join(home, ".codex"),
     geminiConfig: join(home, ".gemini", "config"),
+    agentamaDir: process.env.AGENTAMA_HOME ?? join(home, ".agentama"),
   };
 }
+
+/** ~/.claude/settings.json: Claude Code's user settings, where agentama's hooks go. */
+export const claudeSettingsFile = (p: OnboardPaths) => join(p.claudeDir, "settings.json");
 
 /** Runs a command line tool; resolves with stdout. */
 export type Runner = (cmd: string, args: string[]) => Promise<string>;

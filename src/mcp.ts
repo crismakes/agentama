@@ -22,18 +22,6 @@ function guard<A>(fn: (args: A, extra: { signal: AbortSignal }) => Promise<strin
   };
 }
 
-/** For tools without input: the SDK calls them with only `extra`. */
-function guard0(fn: () => Promise<string> | string) {
-  return async () => {
-    try {
-      return ok(await fn());
-    } catch (e) {
-      if (!(e instanceof HubError)) console.error(e);
-      return fail(e);
-    }
-  };
-}
-
 export const MAX_WAIT_SECONDS = 600;
 
 const line = (t: Task, m: Texts["mcp"]) =>
@@ -45,16 +33,20 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
   // One server per request, so tool texts follow the language setting as it is now.
   const m = hub.tx.mcp;
 
+  // Claude Code: agentama's hook names the calling session (MCP requests do not say which one they come from).
+  const session = z.string().optional().describe(m.sessionDesc);
+
   server.registerTool(
     "whoami",
     {
       description: m.whoami,
+      inputSchema: { session },
     },
-    guard0(async () => {
+    guard(async ({ session }) => {
       const snap = hub.snapshot();
       const me = snap.agents.find((a) => a.id === agentId)!;
       // The conversation calling, not only the one agentama follows: the user may talk to the agent in another one.
-      const mine = await hub.callerConversation(agentId);
+      const mine = session || (await hub.callerConversation(agentId));
       const lines = [
         m.youAre(agentId, mine ?? undefined),
         "",
@@ -65,7 +57,7 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
         "",
         m.howItWorks,
         ...m.rules,
-        me.pushes ? m.pushRule : m.pullRule,
+        me.pushes ? m.pushRule : session ? m.hookRule : m.pullRule,
       ];
       return lines.filter((l, i) => l !== "" || lines[i - 1] !== "").join("\n");
     }),
@@ -82,12 +74,13 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
         together: z.boolean().optional().describe(m.togetherDesc),
         for_task: z.number().int().optional().describe(m.forTaskDesc),
         folder: z.string().optional().describe(m.folderDesc),
+        session,
       },
     },
-    guard(async ({ to, text, title, together, for_task, folder }) => {
-      const tasks = await hub.sendAsync({ from: agentId, to, text, title, together, parent: for_task, folder });
+    guard(async ({ to, text, title, together, for_task, folder, session }) => {
+      const tasks = await hub.sendAsync({ from: agentId, to, text, title, together, parent: for_task, folder, fromSession: session || undefined });
       const me = hub.agentView(hub.agents.get(agentId)!);
-      const how = me.pushes ? m.deliveredHere : m.callWait;
+      const how = me.pushes ? m.deliveredHere : session ? m.comesBackHere : m.callWait;
       const where = (t: Task) =>
         t.to_session ? m.inConversation(t.to_session) : hub.agents.get(t.to_agent) && hub.opensConversations(hub.agents.get(t.to_agent)!) ? m.inNewConversation : "";
       return (
@@ -139,22 +132,22 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
 
   server.registerTool(
     "inbox",
-    { description: m.inboxDesc },
-    guard0(() => hub.takeInbox(agentId).text || m.nothingNew),
+    { description: m.inboxDesc, inputSchema: { session } },
+    guard(({ session }) => hub.takeInbox(agentId, Infinity, session ? { session } : undefined).text || m.nothingNew),
   );
 
   server.registerTool(
     "wait",
     {
       description: m.waitDesc,
-      inputSchema: { timeout_seconds: z.number().int().min(1).max(MAX_WAIT_SECONDS).optional().describe(m.waitTimeoutDesc) },
+      inputSchema: { timeout_seconds: z.number().int().min(1).max(MAX_WAIT_SECONDS).optional().describe(m.waitTimeoutDesc), session },
     },
-    guard(async ({ timeout_seconds }, extra) => {
+    guard(async ({ timeout_seconds, session }, extra) => {
       // An agent agentama delivers into must not block its turn: the hub only delivers once the turn has ended.
       if (hub.agents.get(agentId)?.driver.capabilities.pushes) {
         return m.noNeedToWait;
       }
-      const text = await hub.wait(agentId, (timeout_seconds ?? 240) * 1000, extra.signal);
+      const text = await hub.wait(agentId, (timeout_seconds ?? 240) * 1000, extra.signal, session ? { session } : undefined);
       return text ?? m.nothingYet;
     }),
   );

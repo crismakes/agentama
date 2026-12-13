@@ -43,6 +43,8 @@ export interface Texts {
   // ── instruction block (templates/agent[.<lang>].md)
   deliveryNotes: Record<string, string>;
   waitNote: string;
+  /** Instead of waitNote in Claude Code, where agentama's hooks bring each session its answers. */
+  hookNote: string;
   // ── MCP tools
   mcp: {
     whoami: string;
@@ -53,6 +55,10 @@ export interface Texts {
     rules: string[];
     pushRule: string;
     pullRule: string;
+    /** pullRule for a Claude Code session with agentama's hooks. */
+    hookRule: string;
+    /** The `session` parameter agentama's Claude Code hook fills in. */
+    sessionDesc: string;
     sendDesc: string;
     toDesc: string;
     textDesc: string;
@@ -71,6 +77,8 @@ export interface Texts {
     oneBack: string;
     deliveredHere: string;
     callWait: string;
+    /** Instead of callWait in a Claude Code session with agentama's hooks. */
+    comesBackHere: string;
     replyDesc: string;
     replyTaskDesc: string;
     replyTextDesc: string;
@@ -125,6 +133,10 @@ const en: Texts = {
     "\n\nAnswers and tasks reach you through the `wait` tool (it blocks without using tokens) or `inbox`: after sending, call `wait`. " +
     "In Claude Code you can instead run `agentama wait --agent {{agent}} --forever` as a background command; you are resumed when it exits. " +
     "All your sessions share the one identity {{agent}}: answers go to whichever session calls wait/inbox first, so use one session at a time for agentama work.",
+  hookNote:
+    "\n\nThe answer to a task you send comes back to this session by itself: when your turn ends, or it wakes the session if it is idle. " +
+    "So after sending, go on with other work or finish your turn; do not call `wait`. " +
+    "A task sent to {{agent}} by name waits until a session takes it with `inbox` (the user is told).",
   mcp: {
     whoami: "Who you are on agentama, which other agents you can hand tasks to (and their conversations), and how it works. Call it before handing work to another agent; work of your own needs no call.",
     youAre: (a, c) => `You are "${a}"${c ? `, in conversation ${c}` : ""}.`,
@@ -145,6 +157,8 @@ const en: Texts = {
     ],
     pushRule: "- Tasks and answers arrive here as new messages after your turn ends: finish your turn instead of calling wait.",
     pullRule: "- Answers reach you through wait (blocks without using tokens) or inbox: call wait after sending.",
+    hookRule: "- Answers come back to this session by themselves (when your turn ends, or they wake it if it is idle): do not call wait.",
+    sessionDesc: "This session's id. agentama's hook in Claude Code fills it in; leave it out.",
     sendDesc:
       "Hand a task to another agent (by name or conversation id). It is delivered into that agent's conversation; its answer comes back to you. " +
       "By name, a new task opens a new conversation where the agent's app allows it; by conversation id, it goes on in that conversation.",
@@ -163,6 +177,7 @@ const en: Texts = {
     oneBack: "The answer comes back to you.",
     deliveredHere: "It will be delivered here when it comes.",
     callWait: "Call wait to receive it.",
+    comesBackHere: "It comes back to this session by itself; no need to call wait.",
     replyDesc: "Answer a task you were given. The answer is delivered back to whoever sent it.",
     replyTaskDesc: "Task id, e.g. 12 for task #12.",
     replyTextDesc: "What you did, where it is (branch, commit, files), test results, open questions. Short; reference, don't paste.",
@@ -216,6 +231,10 @@ const zh: Texts = {
     "\n\n回答和任务通过 `wait` 工具（阻塞等待，不消耗 token）或 `inbox` 送到你这里：发送之后调用 `wait`。" +
     "在 Claude Code 里也可以把 `agentama wait --agent {{agent}} --forever` 作为后台命令运行；它退出时你会被唤醒。" +
     "你所有的会话共用一个身份 {{agent}}：回答会交给最先调用 wait/inbox 的那个会话，所以同一时间只用一个会话处理 agentama 的工作。",
+  hookNote:
+    "\n\n你发出的任务，回答会自己回到这个会话：这一轮结束时送到，会话空闲时会唤醒它。" +
+    "所以发送之后继续做别的事或直接结束这一轮，不要调用 `wait`。" +
+    "按名字发给 {{agent}} 的任务会一直等着，直到某个会话用 `inbox` 取走（用户会收到提醒）。",
   mcp: {
     whoami: "你在 agentama 上是谁、可以把任务交给哪些 agent（及它们的对话）、以及它怎么运作。要把工作交给别的 agent 之前调用；做你自己的活不用调用。",
     youAre: (a, c) => `你是 "${a}"${c ? `，在对话 ${c} 中` : ""}。`,
@@ -236,6 +255,8 @@ const zh: Texts = {
     ],
     pushRule: "- 任务和回答会在你这一轮结束后作为新消息送到这里：直接结束这一轮，不要调用 wait。",
     pullRule: "- 回答通过 wait（阻塞等待，不消耗 token）或 inbox 送到你这里：发送后调用 wait。",
+    hookRule: "- 回答会自己回到这个会话（这一轮结束时送到，空闲时会唤醒它）：不要调用 wait。",
+    sessionDesc: "本会话的 id。由 agentama 在 Claude Code 里的 hook 填写；不要自己填。",
     sendDesc:
       "把任务交给另一个 agent（按名字或对话 id）。它会被投递到那个 agent 的对话里；回答会回到你这里。" +
       "按名字发送时，如果对方的应用允许，新任务会打开一个新对话；按对话 id 发送时，在那个对话里继续。",
@@ -254,6 +275,7 @@ const zh: Texts = {
     oneBack: "回答会回到你这里。",
     deliveredHere: "它到了会送到这里。",
     callWait: "调用 wait 来接收。",
+    comesBackHere: "它会自己回到这个会话，不用调用 wait。",
     replyDesc: "回答你收到的任务。回答会送回给发送者。",
     replyTaskDesc: "任务 id，例如任务 #12 就是 12。",
     replyTextDesc: "你做了什么、在哪里（分支、提交、文件）、测试结果、未决问题。简短；引用，不要贴内容。",

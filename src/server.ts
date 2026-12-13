@@ -10,9 +10,11 @@ import { detectApps, listAntigravityConversations, listCodexThreads, type Detect
 import { builtinDrivers } from "./drivers/index.js";
 import type { DriverFactory } from "./drivers/types.js";
 import { appOf, Hub, HubError } from "./hub.js";
+import { hasClaudeHooks, hookScriptPath, isHookEvent, preToolUse, removeClaudeHooks, stop as stopHook, WAIT_POLL_SECONDS, writeClaudeHooks } from "./hooks.js";
 import {
   APP_AGENT,
   APPS,
+  claudeSettingsFile,
   defaultPaths,
   hasInstructions,
   installAppMcp,
@@ -152,6 +154,9 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
   const run = opts.onboard?.run ?? runCommand;
   const detect = opts.onboard?.detect ?? detectApps;
   const firstSession = opts.onboard?.newestSession ?? newestSession;
+  // Claude Code: hooks bring each session the answers to the tasks it sent (see hooks.ts).
+  const claudeSettings = claudeSettingsFile(paths);
+  const hookScript = hookScriptPath(paths.agentamaDir);
   /** The agent that stands for an app (the first one using its usual driver). */
   const agentFor = (app: AppId) =>
     [...hub.agents.values()].find((rt) => appOf(rt.config) === app && rt.config.driver === APP_AGENT[app].config.driver)?.id ?? null;
@@ -160,6 +165,7 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
     const rt = agent ? hub.agents.get(agent)! : undefined;
     const mcpOk = !!agent && appMcpUrl(app, paths) === `${url}/mcp?agent=${agent}`;
     const instructions = hasInstructions(app, paths);
+    const hooks = app !== "claude-code" || (!!agent && hasClaudeHooks(claudeSettings, hookScript, url, agent));
     return {
       app,
       installed: apps[app].installed,
@@ -167,7 +173,8 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
       agent,
       mcp: mcpOk,
       instructions,
-      connected: !!agent && mcpOk && instructions,
+      hooks,
+      connected: !!agent && mcpOk && instructions && hooks,
       /** The app has called agentama's tools at least once. */
       live: rt?.mcpSeenAt != null,
       todo: TODO[app],
@@ -186,15 +193,25 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
       persistTeam(config, { agent: id });
     }
     await installAppMcp(app, `${url}/mcp?agent=${id}`, paths, run);
+    if (app === "claude-code") writeClaudeHooks(claudeSettings, hookScript, url, id);
     writeInstructions(app, renderInstructions(config, id), paths);
   };
-  /** Rewrite the instruction blocks already installed in the apps; returns the apps whose block changed. */
+  /**
+   * Rewrite the instruction blocks already installed in the apps (and Claude Code's hooks, which go with them);
+   * returns the apps where something changed.
+   */
   const rewriteInstructions = () => {
     const rewritten: AppId[] = [];
     for (const app of APPS) {
       const id = agentFor(app);
       if (!id || !hasInstructions(app, paths)) continue;
-      if (writeInstructions(app, renderInstructions(config, id), paths)) rewritten.push(app);
+      let hooks = false;
+      try {
+        hooks = app === "claude-code" && writeClaudeHooks(claudeSettings, hookScript, url, id);
+      } catch (e) {
+        opts.log?.(`could not update Claude Code's hooks: ${(e as Error).message}`); // the other apps still get theirs
+      }
+      if (writeInstructions(app, renderInstructions(config, id), paths) || hooks) rewritten.push(app);
     }
     return rewritten;
   };
@@ -218,6 +235,7 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
   }
   const disconnectApp = async (app: AppId) => {
     removeInstructions(app, paths);
+    if (app === "claude-code") removeClaudeHooks(claudeSettings, hookScript);
     await removeAppMcp(app, paths, run);
     const id = agentFor(app);
     if (id) {
@@ -258,6 +276,33 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
         await mcp.connect(transport);
         await transport.handleRequest(req, res, body);
         return;
+      }
+
+      // ── Claude Code hooks (hooks.ts): the body is the hook's input. 200 with what the hook prints, 204 for nothing.
+      const hookMatch = path.match(/^\/api\/hooks\/claude-code\/([a-z-]+)$/);
+      if (hookMatch && req.method === "POST") {
+        const ev = hookMatch[1];
+        const agent = u.searchParams.get("agent") ?? "";
+        if (!isHookEvent(ev)) return send(res, 404, { error: `Unknown hook "${ev}"` });
+        if (!hub.agents.has(agent)) return send(res, 404, { error: `Unknown agent "${agent}"` });
+        const input = (await readBody(req)) ?? {};
+        if (ev !== "wait") {
+          const out = ev === "pre-tool" ? preToolUse(hub, agent, input) : stopHook(hub, agent, input);
+          if (!out) return void res.writeHead(204).end();
+          return send(res, 200, out);
+        }
+        // wait: hold the request until an answer for this session arrives (200, the text), the poll ends (204), or a
+        // newer wait of the session takes over (410: the script stops).
+        if (!input.session_id) return void res.writeHead(410).end();
+        hub.noteSession(agent, input.session_id, input.cwd);
+        const ac = new AbortController();
+        res.on("close", () => ac.abort());
+        const r = await hub.waitFor(agent, WAIT_POLL_SECONDS * 1000, { signal: ac.signal, scope: { session: input.session_id, own: true }, replace: true });
+        if (r.text) {
+          res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+          return void res.end(r.text);
+        }
+        return void res.writeHead(r.replaced ? 410 : 204).end();
       }
 
       // ── REST for the CLI and the menu bar app
@@ -402,14 +447,16 @@ export async function startHub(config: HubConfig, opts: StartOptions = {}): Prom
         const ac = new AbortController();
         req.on("close", () => ac.abort());
         res.on("close", () => ac.abort());
-        const text = await hub.wait(agent, timeout * 1000, ac.signal);
+        const session = u.searchParams.get("session");
+        const text = await hub.wait(agent, timeout * 1000, ac.signal, session ? { session } : undefined);
         return send(res, 200, { text });
       }
 
       if (path === "/api/inbox" && req.method === "POST") {
         const agent = u.searchParams.get("agent") ?? "";
         if (!hub.agents.has(agent)) throw new HubError(`Unknown agent "${agent}"`);
-        return send(res, 200, { text: hub.takeInbox(agent).text });
+        const session = u.searchParams.get("session");
+        return send(res, 200, { text: hub.takeInbox(agent, Infinity, session ? { session } : undefined).text });
       }
 
       if (path === "/api/events" && req.method === "GET") {

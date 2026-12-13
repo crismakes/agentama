@@ -30,10 +30,11 @@ Claude Code 对话 ──send(to="codex", …)──▶ agentama ──▶ Codex
   agent：每个回答好了就送到；加 `together: true` 则等全部完成后合成一条消息送到。
 - **转交。** agent 可以把任务的一部分交给别人（`send`）。它自己的任务会一直开着，直到帮手的回答回来、它也回答了为止。
 - **说明消息从哪来。** 投递的消息以 `[agentama]` 开头，写明发送方 agent 和它的对话，agent 能分清这不是用户在打字。
-- **送达，或自己来取。** Codex 和 Antigravity 在这一轮结束后，以新消息的形式在对话里收到任务和回答。Claude Code
-  的对话目前还没办法投递进去，所以 Claude Code 自己来取：发出任务后调用 `wait`（对话停在那里等），或者在后台运行
-  `agentama wait --agent claude --forever`，有东西到了就被唤醒。如果有东西等它超过 `pull_notify_after_seconds`
-  （60 秒），会发通知提醒你让 Claude 去看。
+- **送达，Claude Code 也一样。** Codex 和 Antigravity 在这一轮结束后，以新消息的形式在对话里收到任务和回答。
+  外部没法往 Claude Code 的对话里发消息，所以 agentama 在 Claude Code 的设置里加了三个 hook：一个在每次调用
+  agentama 时写明是哪个会话，一个在会话这一轮结束时把它的回答交给它，一个在后台等着，会话空闲时回答一到就唤醒它。
+  每个回答都回到发出任务的那个会话，开着几个会话也一样。按名字发给 `claude` 的任务会等某个会话来取（`inbox`）；
+  如果有东西等了超过 `pull_notify_after_seconds`（60 秒），会发通知提醒你让 Claude 去看。
 - **一轮一个任务。** 正忙的 agent 在这一轮结束后才收到下一个任务。
 - **一个任务一个新对话**（Codex、Antigravity）。每个新任务开一个新对话，上下文保持精简。默认在该 agent 当前对话的
   文件夹里工作；要换项目就传 `folder`。后续和修复在同一个对话里继续：发到那个对话的 id；在同一条链里交回来的任务
@@ -63,7 +64,9 @@ ditto app/build/agentama.app /Applications/agentama.app && open /Applications/ag
 2. 让该应用的每个对话都能用 agentama 的 MCP 工具（`claude mcp add --scope user`、`codex mcp add`、
    `~/.gemini/config/mcp_config.json`）；
 3. 把 agentama 的说明写到该应用每个对话都会读的地方：`~/.claude/CLAUDE.md` 和 `~/.codex/AGENTS.md` 里一段带标记的
-   内容，Antigravity 则是 `~/.gemini/config/plugins/` 里的 `agentama` 插件。这些文件里你自己写的内容不会被改动。
+   内容，Antigravity 则是 `~/.gemini/config/plugins/` 里的 `agentama` 插件。这些文件里你自己写的内容不会被改动；
+4. 对 Claude Code，还会在 `~/.claude/settings.json` 里加上 agentama 的 hook（它们运行
+   `~/.agentama/claude-code-hook.sh`，几行包着 `curl` 的脚本），你自己的设置和 hook 不受影响。
 
 <img src="docs/settings.png" alt="设置：接入应用" width="420">
 
@@ -163,7 +166,7 @@ agents:
 agentama serve [--no-notify] | init | connect <agent> | instructions <agent> | mcp --agent <id>
 agentama send --to codex,antigravity [--title <words>] [--together] [--folder <path>] "text" | reply <task> "text" | cancel <task>
 agentama archive [<task> …]                # 把已完成的任务从看板上移走；不给 id：所有已完成的
-agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <id>
+agentama status | show <task> | wait --agent <id> [--forever] [--session <id>] | inbox --agent <id> [--session <id>]
 # tama 是简写：tama status、tama send …
 ```
 
@@ -173,6 +176,9 @@ agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <i
 - **每个应用一个 MCP 身份。** Claude Code、Codex 和 Antigravity 都从一条用户级配置读取 agentama 的 MCP 服务，所以
   每个应用只有一个 agent 能以自己的身份调用 agentama 的工具。投递到任意多个对话则不受影响。
 - **驱动比较脆弱。** `codex-desktop` 和 `antigravity` 依赖未公开的命令、文件和本地 API，这些应用更新后可能失效。
+- **Claude Code 的 hook。** Claude Code 在会话启动时读取 hook：接入之前就开着的会话仍然要用 `wait`/`inbox` 去取。
+  Claude Code 限制了后台 hook 在你不在场时连续唤醒会话的次数（`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`）；超过之后，回答会
+  等到这个会话的下一轮。
 - **无界面运行的权限。** `exec` 类 agent 无人值守地运行；通过 `args` 只给它们需要的工具。
 - 需要 Node ≥ 22.13（用到内置的 `node:sqlite`）。菜单栏应用需要 macOS 14+；构建需要 Xcode（它的 UI 库
   [MetalUI](https://metalui.dev) 带的图标只有 Xcode 的 `actool` 能编译）。

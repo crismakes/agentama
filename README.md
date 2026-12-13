@@ -36,11 +36,13 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
   is back and it has answered.
 - **It says where a message comes from.** Deliveries start with `[agentama]` and name the sending agent and its
   conversation, so the agent can tell them from the user typing.
-- **Delivered, or picked up.** Codex and Antigravity get tasks and answers as new messages in their conversations,
-  once their turn has ended. Nothing can deliver into a Claude Code conversation yet, so Claude Code picks them up
-  itself: it calls `wait` after sending (the conversation waits there), or runs `agentama wait --agent claude
-  --forever` as a background command and is resumed when something arrives. When something waits for it longer
-  than `pull_notify_after_seconds` (60 s), you get a notification to tell Claude to look.
+- **Delivered, also into Claude Code.** Codex and Antigravity get tasks and answers as new messages in their
+  conversations, once their turn has ended. Nothing can post into a Claude Code conversation from outside, so
+  agentama puts three hooks into Claude Code's settings: one names the session in each agentama call, one hands the
+  session its answers when its turn ends, and one waits in the background and wakes the session when an answer
+  arrives while it is idle. Each answer goes to the session that sent the task, also with several sessions open. A
+  task sent to `claude` by name waits until a session takes it (`inbox`); when something waits longer than
+  `pull_notify_after_seconds` (60 s), you get a notification to tell Claude to look.
 - **One task per turn.** An agent that is busy gets the next task when its turn ends.
 - **A new conversation per task** (Codex, Antigravity). Each new task opens a fresh conversation, so contexts stay
   small. It works in the folder of the agent's current conversation; pass `folder` for another project. Follow-ups and fixes go on in the same conversation: send to its conversation id, and a task
@@ -73,7 +75,9 @@ Antigravity); **Connect** (or **Connect All**) does the whole setup for each:
    `~/.gemini/config/mcp_config.json`);
 3. writes agentama's instructions where every conversation of that app reads them: a marked block in
    `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and an `agentama` plugin in `~/.gemini/config/plugins/` for
-   Antigravity. Your own content in those files is left alone.
+   Antigravity. Your own content in those files is left alone;
+4. for Claude Code, adds agentama's hooks to `~/.claude/settings.json` (they run `~/.agentama/claude-code-hook.sh`,
+   a few lines around `curl`), next to your own settings and hooks.
 
 <img src="docs/settings.png" alt="Settings: connect apps" width="420">
 
@@ -180,7 +184,7 @@ Harnesses that only launch stdio MCP servers use `agentama mcp --agent <id>`.
 agentama serve [--no-notify] | init | connect <agent> | instructions <agent> | mcp --agent <id>
 agentama send --to codex,antigravity [--title <words>] [--together] [--folder <path>] "text" | reply <task> "text" | cancel <task>
 agentama archive [<task> …]                # finished tasks off the board; no ids: all finished ones
-agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <id>
+agentama status | show <task> | wait --agent <id> [--forever] [--session <id>] | inbox --agent <id> [--session <id>]
 # tama is a short alias: tama status, tama send …
 ```
 
@@ -192,6 +196,9 @@ agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <i
   works regardless.
 - **Driver fragility.** `codex-desktop` and `antigravity` depend on undocumented commands, files and local APIs and
   may break when those apps update.
+- **Claude Code hooks.** Claude Code reads hooks when a session starts: sessions opened before connecting keep picking
+  up with `wait`/`inbox`. Claude Code limits how many times in a row a background hook may wake a session without you
+  (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`); past that, the answer waits for the session's next turn.
 - **Headless permissions.** `exec` agents run unattended; grant exactly the tools they need via `args`.
 - Requires Node ≥ 22.13 (uses the built-in `node:sqlite`). The menu bar app needs macOS 14+; building it needs Xcode (its UI library, [MetalUI](https://metalui.dev), ships icons that only Xcode's `actool` compiles).
 

@@ -23,9 +23,11 @@ export function renderInstructions(cfg: HubConfig, agent: string): string {
   const lang = cfg.language ?? "en";
   const tx = TEXTS[lang];
   const tpl = readFileSync(join(PKG_ROOT, "templates", lang === "en" ? "agent.md" : `agent.${lang}.md`), "utf8");
+  // Claude Code gets agentama's hooks with its instructions (onboard): answers come back to each session by themselves.
+  const waitNote = !PULLS.has(a.driver) ? "" : appOf(a) === "claude-code" ? tx.hookNote : tx.waitNote;
   return tpl
     .replaceAll("{{delivery_note}}", tx.deliveryNotes[a.driver] ?? "")
-    .replaceAll("{{wait_note}}", PULLS.has(a.driver) ? tx.waitNote : "")
+    .replaceAll("{{wait_note}}", waitNote)
     .replaceAll("{{agent}}", agent);
 }
 

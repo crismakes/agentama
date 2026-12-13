@@ -14,8 +14,29 @@ export const SYSTEM = "hub";
 
 export type AgentStatus = "idle" | "busy" | "listening";
 
+/**
+ * What a pull agent's caller takes. Claude Code sessions share one agent; agentama's hooks there say which session
+ * is calling, so each takes the answers to the tasks it sent.
+ */
+export interface Scope {
+  /** The conversation calling (Claude Code: its session id). Without it: everything waiting for the agent. */
+  session?: string | null;
+  /**
+   * Only what belongs to that conversation: answers to tasks it sent, tasks sent to it by its id. For the hooks,
+   * which take without the agent asking; an agent that calls inbox/wait itself also takes tasks sent to it by name.
+   */
+  own?: boolean;
+}
+
+export interface WaitResult {
+  text: string | null;
+  /** A newer wait of the same conversation took over (its hook started again). */
+  replaced?: boolean;
+}
+
 interface Waiter {
-  resolve: (text: string | null) => void;
+  resolve: (r: WaitResult) => void;
+  scope?: Scope;
 }
 
 interface AgentRuntime {
@@ -90,6 +111,8 @@ export class Hub extends EventEmitter {
   private readonly maxItemChars: number;
   /** Conversations an app said are its own (e.g. opened by hand), by id: the agent they belong to. */
   private readonly foundSessions = new Map<string, string>();
+  /** The folder each pull-agent conversation works in, as its hooks report it (Claude Code: the session's cwd). */
+  private readonly sessionFolders = new Map<string, string>();
 
   constructor(
     readonly config: HubConfig,
@@ -202,7 +225,7 @@ export class Hub extends EventEmitter {
   }
 
   private async disposeRuntime(rt: AgentRuntime) {
-    for (const w of rt.waiters) w.resolve(null);
+    for (const w of rt.waiters) w.resolve({ text: null });
     rt.waiters.clear();
     await rt.driver.stop?.();
   }
@@ -216,6 +239,12 @@ export class Hub extends EventEmitter {
     if (!first) return;
     this.store.setMcpSeenAt(id, rt.mcpSeenAt); // at most once a minute per agent
     this.emitAgent(rt);
+  }
+
+  /** A hook in the agent's app said which conversation is active and where it works. */
+  noteSession(agentId: string, session: string, folder?: string) {
+    if (!this.agents.has(agentId) || !session) return;
+    if (folder && isAbsolute(folder)) this.sessionFolders.set(session, folder);
   }
 
   /** Deliver text straight into a push agent's session (e.g. its setup instructions), as a turn of its own. */
@@ -500,12 +529,15 @@ export class Hub extends EventEmitter {
 
   /**
    * What is waiting for an agent: results of tasks it sent (a batch only once all of it is finished),
-   * and new tasks for it (at most `maxTasks`).
+   * and new tasks for it (at most `maxTasks`). With a scope: what the calling conversation may take.
    */
-  private pending(agentId: string, maxTasks = Infinity): { results: Task[][]; tasks: Task[] } {
+  private pending(agentId: string, maxTasks = Infinity, scope?: Scope): { results: Task[][]; tasks: Task[] } {
+    const s = scope?.session || null;
+    const mine = (session: string | null) => !s || session === s || (session == null && !scope?.own);
     const results: Task[][] = [];
     const seenBatches = new Set<string>();
     for (const t of this.store.unseenResults(agentId)) {
+      if (!mine(t.from_session)) continue;
       if (!t.batch) {
         results.push([t]);
         continue;
@@ -515,7 +547,8 @@ export class Hub extends EventEmitter {
       const all = this.store.batch(t.batch);
       if (all.every((x) => FINISHED.includes(x.status))) results.push(all.filter((x) => !x.result_seen));
     }
-    const tasks = Number.isFinite(maxTasks) ? this.store.tasksTo(agentId, "queued").slice(0, maxTasks) : this.store.tasksTo(agentId, "queued");
+    const queued = this.store.tasksTo(agentId, "queued").filter((t) => mine(t.to_session));
+    const tasks = Number.isFinite(maxTasks) ? queued.slice(0, maxTasks) : queued;
     return { results, tasks };
   }
 
@@ -525,18 +558,22 @@ export class Hub extends EventEmitter {
   }
 
   /** Take what is waiting for an agent: marks it delivered and returns the message (empty when nothing waits). */
-  takeInbox(agentId: string, maxTasks = Infinity): { text: string; tasks: Task[] } {
-    const { results, tasks } = this.pending(agentId, maxTasks);
-    return this.take(agentId, results, tasks);
+  takeInbox(agentId: string, maxTasks = Infinity, scope?: Scope): { text: string; tasks: Task[] } {
+    const { results, tasks } = this.pending(agentId, maxTasks, scope);
+    return this.take(agentId, results, tasks, scope?.session || null);
   }
 
-  private take(agentId: string, results: Task[][], tasks: Task[]): { text: string; tasks: Task[] } {
+  /** `session`: the conversation taking it; a task sent to the agent by name now belongs there. */
+  private take(agentId: string, results: Task[][], tasks: Task[], session: string | null = null): { text: string; tasks: Task[] } {
     const rt = this.agents.get(agentId);
     if (!results.length && !tasks.length) return { text: "", tasks: [] };
     const now = this.now();
     this.store.transaction(() => {
       for (const group of results) for (const t of group) this.store.markResultSeen(t.id);
-      for (const t of tasks) this.store.markDelivered(t.id, now);
+      for (const t of tasks) {
+        this.store.markDelivered(t.id, now);
+        if (session && !t.to_session) this.store.setTaskSession(t.id, session);
+      }
     });
     for (const t of tasks) {
       this.emitTask(this.store.task(t.id)!);
@@ -597,16 +634,23 @@ export class Hub extends EventEmitter {
         continue;
       }
 
-      // An agent blocked in wait() gets everything directly, whatever its driver.
-      const waiter = rt.waiters.values().next().value as Waiter | undefined;
-      if (waiter) {
-        const { text } = this.takeInbox(rt.id);
-        if (!text) continue;
-        rt.waiters.delete(waiter);
-        if (!rt.waiters.size && !rt.driver.capabilities.pushes) rt.status = "idle";
-        waiter.resolve(text);
-        this.emitAgent(rt);
-        continue;
+      // An agent blocked in wait() gets what is waiting directly, whatever its driver. Waits of a conversation go
+      // first: what is theirs must not go to a wait that takes anything (one without a conversation).
+      if (rt.waiters.size) {
+        const rank = (w: Waiter) => (w.scope?.session ? (w.scope.own ? 0 : 1) : 2);
+        let gave = false;
+        for (const w of [...rt.waiters].sort((a, b) => rank(a) - rank(b))) {
+          const { text } = this.takeInbox(rt.id, Infinity, w.scope);
+          if (!text) continue;
+          rt.waiters.delete(w);
+          gave = true;
+          w.resolve({ text });
+        }
+        if (gave) {
+          if (!rt.waiters.size && !rt.driver.capabilities.pushes) rt.status = "idle";
+          this.emitAgent(rt);
+          continue;
+        }
       }
 
       if (!rt.driver.capabilities.pushes) continue; // pull agents fetch with wait/inbox; tick() nudges the human
@@ -784,11 +828,27 @@ export class Hub extends EventEmitter {
    * Block until something is delivered to this agent, or the timeout passes.
    * Returns the delivery, or null on timeout. Works for any driver.
    */
-  wait(agentId: string, timeoutMs: number, signal?: AbortSignal): Promise<string | null> {
+  async wait(agentId: string, timeoutMs: number, signal?: AbortSignal, scope?: Scope): Promise<string | null> {
+    return (await this.waitFor(agentId, timeoutMs, { signal, scope })).text;
+  }
+
+  /**
+   * wait(), with what the caller may take (`scope`). `replace`: this wait takes over from the conversation's earlier
+   * ones, which end with `replaced` (a Claude Code hook starts a new wait each time a turn ends; one is enough).
+   */
+  waitFor(agentId: string, timeoutMs: number, opts: { signal?: AbortSignal; scope?: Scope; replace?: boolean } = {}): Promise<WaitResult> {
+    const { signal, scope } = opts;
     const rt = this.agent(agentId);
-    const now = this.takeInbox(agentId).text;
-    if (now) return Promise.resolve(now);
-    if (signal?.aborted) return Promise.resolve(null);
+    if (opts.replace && scope?.session) {
+      for (const w of [...rt.waiters]) {
+        if (w.scope?.session !== scope.session || !w.scope.own) continue;
+        rt.waiters.delete(w);
+        w.resolve({ text: null, replaced: true });
+      }
+    }
+    const now = this.takeInbox(agentId, Infinity, scope).text;
+    if (now) return Promise.resolve({ text: now });
+    if (signal?.aborted) return Promise.resolve({ text: null });
     return new Promise((resolve) => {
       const giveUp = () => {
         clearTimeout(timer);
@@ -797,13 +857,15 @@ export class Hub extends EventEmitter {
         if (!rt.waiters.delete(waiter)) return;
         if (!rt.waiters.size && rt.status === "listening") rt.status = "idle";
         this.emitAgent(rt);
-        resolve(null);
+        resolve({ text: null });
       };
       const waiter: Waiter = {
-        resolve: (t) => {
+        scope,
+        resolve: (r) => {
           clearTimeout(timer);
           signal?.removeEventListener("abort", giveUp);
-          resolve(t);
+          if (!rt.waiters.size && rt.status === "listening") rt.status = "idle";
+          resolve(r);
         },
       };
       const timer = setTimeout(giveUp, timeoutMs);
@@ -872,7 +934,8 @@ export class Hub extends EventEmitter {
     const rt = this.agents.get(agentId);
     if (!rt || agentId === HUMAN) return null;
     if (session) {
-      const f = (await rt.driver.folderOf?.(session).catch(() => undefined)) ?? this.store.folderOfSession(session);
+      const f =
+        (await rt.driver.folderOf?.(session).catch(() => undefined)) ?? this.sessionFolders.get(session) ?? this.store.folderOfSession(session);
       if (f) return f;
     }
     if (rt.driver.capabilities.pushes || sessionsOnly) return null;
