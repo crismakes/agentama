@@ -113,6 +113,8 @@ export class Hub extends EventEmitter {
   private readonly foundSessions = new Map<string, string>();
   /** The folder each pull-agent conversation works in, as its hooks report it (Claude Code: the session's cwd). */
   private readonly sessionFolders = new Map<string, string>();
+  /** Tool calls a hook announced, waiting for the call to arrive (see noteCall). */
+  private upcomingCalls: { agent: string; tool: string; key: string; session: string; at: number }[] = [];
 
   constructor(
     readonly config: HubConfig,
@@ -245,6 +247,30 @@ export class Hub extends EventEmitter {
   noteSession(agentId: string, session: string, folder?: string) {
     if (!this.agents.has(agentId) || !session) return;
     if (folder && isAbsolute(folder)) this.sessionFolders.set(session, folder);
+  }
+
+  /**
+   * A hook said a conversation is about to call one of agentama's tools with these arguments (Claude Code: MCP
+   * requests do not say which session sends them, and a hook that changed the call's input would make auto mode
+   * refuse it once). The call, when it arrives, is matched by tool and arguments.
+   */
+  noteCall(agentId: string, tool: string, args: unknown, session: string) {
+    const now = this.now();
+    this.upcomingCalls = this.upcomingCalls.filter((c) => now - c.at < CALL_MATCH_MS);
+    this.upcomingCalls.push({ agent: agentId, tool, key: callKey(args), session, at: now });
+  }
+
+  /** The conversation a hook announced this call from (the most recent match), if any. */
+  sessionOfCall(agentId: string, tool: string, args: unknown): string | undefined {
+    const now = this.now();
+    const key = callKey(args);
+    for (let i = this.upcomingCalls.length - 1; i >= 0; i--) {
+      const c = this.upcomingCalls[i];
+      if (c.agent !== agentId || c.tool !== tool || c.key !== key || now - c.at >= CALL_MATCH_MS) continue;
+      this.upcomingCalls.splice(i, 1);
+      return c.session;
+    }
+    return undefined;
   }
 
   /** Deliver text straight into a push agent's session (e.g. its setup instructions), as a turn of its own. */
@@ -972,6 +998,24 @@ export class Hub extends EventEmitter {
     const open = this.store.listTasks(0);
     return { mine: open.filter((t) => t.to_agent === agentId), sent: open.filter((t) => t.from_agent === agentId) };
   }
+}
+
+/** How long an announced tool call waits for the call itself (the hook runs right before it). */
+const CALL_MATCH_MS = 30_000;
+
+/** Tool arguments as one string, keys sorted; `session` and empty values left out. */
+function callKey(args: unknown): string {
+  const norm = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(norm);
+    if (!v || typeof v !== "object") return v;
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(v).sort()) {
+      const x = (v as Record<string, unknown>)[k];
+      if (k !== "session" && x !== undefined && x !== null) out[k] = norm(x);
+    }
+    return out;
+  };
+  return JSON.stringify(norm(args ?? {}));
 }
 
 function short(s: string, n = 120): string {

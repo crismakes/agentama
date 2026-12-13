@@ -71,8 +71,10 @@ bar app shows the board and notifies the human.
 - **Claude Code gets answers through hooks (decided 2026-12-13).** Claude Code sent most tasks (37 of 58 on the
   owner's machine) but could only pull, and all its sessions shared one identity: answers went to whichever session
   called `wait` first. Connect now also writes three hooks into `~/.claude/settings.json` (`src/hooks.ts`, a curl shim
-  at `~/.agentama/claude-code-hook.sh`): PreToolUse on `mcp__agentama__.*` adds `session` (the session id) to the call,
-  since MCP requests do not say which session calls; Stop hands the session what is waiting for it (`decision:
+  at `~/.agentama/claude-code-hook.sh`): PreToolUse on `mcp__agentama__.*` announces the call (session, tool,
+  arguments) and the MCP tool matches it when it arrives (`noteCall`/`sessionOfCall`), since MCP requests do not say
+  which session calls; it does not change the call (first version did, with `updatedInput`: in auto mode Claude Code
+  then refused every agentama call once and the model had to send it again, seen live 2026-12-13); Stop hands the session what is waiting for it (`decision:
   block`); Stop with `asyncRewake` long-polls `/api/hooks/claude-code/wait` and exits 2 with the answer, which wakes
   the idle session. Pull agents' deliveries are scoped by conversation (`Scope` in hub.ts): hooks take only what is
   the session's own (answers to tasks it sent, tasks sent to its id); a session calling inbox/wait itself also takes
@@ -80,8 +82,9 @@ bar app shows the board and notifies the human.
   the Stop block, and asyncRewake waking an idle session 35 s after its turn ended. Found then: hooks load when a
   session starts; the desktop app did not read a worktree's `.claude/settings.local.json`; `${CLAUDE_CODE_SESSION_ID}`
   in an MCP URL expands to nothing; Claude Code caps background wakes in a row (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`),
-  so the Stop hook does nothing while `stop_hook_active`. Not yet verified live: `updatedInput` on an MCP tool, a
-  wait longer than 5 min (hook timeout is 24 h; no maximum documented), whether a closed session's background hook
+  so the Stop hook does nothing while `stop_hook_active`. Verified live after merging (2026-12-13, session f5d47d64): an answer
+  woke the idle session 0 s after it came, and one that came during a turn was handed over 2 s after the turn ended.
+  Not yet verified live: a wait longer than 5 min (hook timeout is 24 h; no maximum documented), whether a closed session's background hook
   is stopped.
 
 ## Layout

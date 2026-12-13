@@ -158,7 +158,7 @@ const en: Texts = {
     pushRule: "- Tasks and answers arrive here as new messages after your turn ends: finish your turn instead of calling wait.",
     pullRule: "- Answers reach you through wait (blocks without using tokens) or inbox: call wait after sending.",
     hookRule: "- Answers come back to this session by themselves (when your turn ends, or they wake it if it is idle): do not call wait.",
-    sessionDesc: "This session's id. agentama's hook in Claude Code fills it in; leave it out.",
+    sessionDesc: "Your conversation id, if you know it. In Claude Code, agentama's hook tells agentama; leave it out.",
     sendDesc:
       "Hand a task to another agent (by name or conversation id). It is delivered into that agent's conversation; its answer comes back to you. " +
       "By name, a new task opens a new conversation where the agent's app allows it; by conversation id, it goes on in that conversation.",
@@ -256,7 +256,7 @@ const zh: Texts = {
     pushRule: "- 任务和回答会在你这一轮结束后作为新消息送到这里：直接结束这一轮，不要调用 wait。",
     pullRule: "- 回答通过 wait（阻塞等待，不消耗 token）或 inbox 送到你这里：发送后调用 wait。",
     hookRule: "- 回答会自己回到这个会话（这一轮结束时送到，空闲时会唤醒它）：不要调用 wait。",
-    sessionDesc: "本会话的 id。由 agentama 在 Claude Code 里的 hook 填写；不要自己填。",
+    sessionDesc: "你的对话 id（如果你知道）。在 Claude Code 里由 agentama 的 hook 告诉 agentama；不要自己填。",
     sendDesc:
       "把任务交给另一个 agent（按名字或对话 id）。它会被投递到那个 agent 的对话里；回答会回到你这里。" +
       "按名字发送时，如果对方的应用允许，新任务会打开一个新对话；按对话 id 发送时，在那个对话里继续。",

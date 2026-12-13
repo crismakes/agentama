@@ -5,8 +5,9 @@ import type { Hub } from "./hub.js";
 /**
  * Claude Code hooks: how answers reach the Claude Code session that sent the task, although nothing can deliver
  * into a Claude Code conversation from outside (verified 2026-12-13, Claude Code 2.1.345, desktop app):
- * - PreToolUse on agentama's tools adds the calling session's id to the call (`session`): MCP requests do not say
- *   which session they come from.
+ * - PreToolUse on agentama's tools tells agentama which session is about to call which tool with which arguments:
+ *   MCP requests do not say which session they come from. It leaves the call as it is: in auto mode, a hook that
+ *   changes a call's input makes Claude Code refuse it once and ask the model to send it again (seen 2026-12-13).
  * - Stop: when a turn ends with an answer waiting for that session, the stop is blocked with the answer as the
  *   reason, and the session goes on with it.
  * - Stop with `asyncRewake`: a background wait for the session's answers; exit code 2 wakes the idle session with
@@ -34,12 +35,14 @@ export interface HookInput {
   stop_hook_active?: boolean;
 }
 
-/** PreToolUse on agentama's tools: name the calling session in the call. */
-export function preToolUse(hub: Hub, agent: string, input: HookInput): object | null {
+/** PreToolUse on agentama's tools: announce the call, so agentama knows which session it comes from. Prints nothing. */
+export function preToolUse(hub: Hub, agent: string, input: HookInput): null {
   const session = input.session_id;
-  if (!session || !input.tool_name?.startsWith("mcp__agentama__") || !input.tool_input || typeof input.tool_input !== "object") return null;
+  const tool = input.tool_name?.match(/^mcp__agentama__(.+)$/)?.[1];
+  if (!session || !tool) return null;
   hub.noteSession(agent, session, input.cwd);
-  return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input.tool_input, session } } };
+  hub.noteCall(agent, tool, input.tool_input ?? {}, session);
+  return null;
 }
 
 /** Stop: hand the session what is waiting for it, so it goes on with it instead of stopping. */

@@ -87,12 +87,22 @@ describe("answers go back to the Claude Code session that sent the task", () => 
     expect((await second).text).toContain("fixed");
   });
 
-  it("names the session in agentama's tool calls, and blocks a stop with what is waiting", async () => {
+  it("matches agentama's tool calls to the session whose hook announced them, without changing the call", () => {
+    let now = 1_000_000;
+    hub = new Hub(normalizeConfig(team), new Store(":memory:"), { drivers: { ...builtinDrivers, fake: fakePush }, os: silentOs, hubUrl: "http://x", now: () => now });
+    const h = hub;
+    expect(preToolUse(h, "claude", { session_id: "S-A", cwd: "/repo", tool_name: "mcp__agentama__send", tool_input: { to: "codex", text: "x" } })).toBeNull();
+    preToolUse(h, "claude", { session_id: "S-B", tool_name: "mcp__agentama__send", tool_input: { text: "y", to: "codex" } });
+    preToolUse(h, "claude", { session_id: "S-C", tool_name: "Bash", tool_input: { to: "codex", text: "x" } }); // not agentama's
+    expect(h.sessionOfCall("claude", "send", { text: "x", to: "codex", title: undefined })).toBe("S-A");
+    expect(h.sessionOfCall("claude", "send", { to: "codex", text: "x" })).toBeUndefined(); // taken once
+    expect(h.sessionOfCall("claude", "inbox", { to: "codex", text: "y" })).toBeUndefined(); // another tool
+    now += 31_000; // the call never came
+    expect(h.sessionOfCall("claude", "send", { to: "codex", text: "y" })).toBeUndefined();
+  });
+
+  it("blocks a stop with what is waiting for that session", async () => {
     const h = setupHub();
-    expect(preToolUse(h, "claude", { session_id: "S-A", cwd: "/repo", tool_name: "Bash", tool_input: { command: "ls" } })).toBeNull();
-    expect(preToolUse(h, "claude", { session_id: "S-A", cwd: "/repo", tool_name: "mcp__agentama__send", tool_input: { to: "codex", text: "x" } })).toEqual({
-      hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { to: "codex", text: "x", session: "S-A" } },
-    });
     expect(stop(h, "claude", { session_id: "S-A" })).toBeNull();
     const [t] = h.send({ from: "claude", fromSession: "S-A", to: "codex", text: "Fix it" });
     h.reply("codex", t.id, "fixed in abc");
@@ -209,16 +219,15 @@ describe("the hook script against agentama's service", () => {
     const hooks = JSON.parse(readFileSync(join(paths.claudeDir, "settings.json"), "utf8")).hooks;
     const cmd = (ev: string) => [...hooks.PreToolUse, ...hooks.Stop].flatMap((g: any) => g.hooks).find((h: any) => h.command.includes(` ${ev} `)).command;
 
-    // PreToolUse: the session goes into the call.
-    const pre = await runHook(cmd("pre-tool"), { session_id: "S-A", cwd: home, tool_name: "mcp__agentama__send", tool_input: { to: "codex", text: "Fix the login" } });
-    expect(pre.code).toBe(0);
-    const updated = JSON.parse(pre.stdout).hookSpecificOutput.updatedInput;
-    expect(updated.session).toBe("S-A");
+    // PreToolUse: announces the call and leaves it as it is (it prints nothing).
+    const args = { to: "codex", text: "Fix the login" };
+    const pre = await runHook(cmd("pre-tool"), { session_id: "S-A", cwd: home, tool_name: "mcp__agentama__send", tool_input: args });
+    expect(pre).toMatchObject({ code: 0, stdout: "" });
 
-    // The call itself, over MCP, with what the hook made of it.
+    // The call itself, over MCP, as the model made it: agentama knows it comes from S-A.
     const client = new Client({ name: "claude-code", version: "0" });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${running.url}/mcp?agent=claude`)));
-    const sent = (await client.callTool({ name: "send", arguments: updated })) as any;
+    const sent = (await client.callTool({ name: "send", arguments: args })) as any;
     expect(sent.content[0].text).toContain("comes back to this session by itself");
     await client.close();
     const task = running.hub.store.listTasks().find((t) => t.text === "Fix the login")!;

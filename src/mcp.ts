@@ -33,8 +33,11 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
   // One server per request, so tool texts follow the language setting as it is now.
   const m = hub.tx.mcp;
 
-  // Claude Code: agentama's hook names the calling session (MCP requests do not say which one they come from).
+  // Claude Code: MCP requests do not say which session sends them. agentama's hook announces each call (tool and
+  // arguments) right before it; `session` is for callers that know their conversation id themselves.
   const session = z.string().optional().describe(m.sessionDesc);
+  const callerOf = (tool: string, args: Record<string, unknown>): string | undefined =>
+    (typeof args.session === "string" && args.session) || hub.sessionOfCall(agentId, tool, args);
 
   server.registerTool(
     "whoami",
@@ -42,7 +45,8 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
       description: m.whoami,
       inputSchema: { session },
     },
-    guard(async ({ session }) => {
+    guard(async (args) => {
+      const session = callerOf("whoami", args);
       const snap = hub.snapshot();
       const me = snap.agents.find((a) => a.id === agentId)!;
       // The conversation calling, not only the one agentama follows: the user may talk to the agent in another one.
@@ -77,7 +81,9 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
         session,
       },
     },
-    guard(async ({ to, text, title, together, for_task, folder, session }) => {
+    guard(async (args) => {
+      const { to, text, title, together, for_task, folder } = args;
+      const session = callerOf("send", args);
       const tasks = await hub.sendAsync({ from: agentId, to, text, title, together, parent: for_task, folder, fromSession: session || undefined });
       const me = hub.agentView(hub.agents.get(agentId)!);
       const how = me.pushes ? m.deliveredHere : session ? m.comesBackHere : m.callWait;
@@ -133,7 +139,10 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
   server.registerTool(
     "inbox",
     { description: m.inboxDesc, inputSchema: { session } },
-    guard(({ session }) => hub.takeInbox(agentId, Infinity, session ? { session } : undefined).text || m.nothingNew),
+    guard((args) => {
+      const session = callerOf("inbox", args);
+      return hub.takeInbox(agentId, Infinity, session ? { session } : undefined).text || m.nothingNew;
+    }),
   );
 
   server.registerTool(
@@ -142,7 +151,9 @@ export function createMcpServer(hub: Hub, agentId: string): McpServer {
       description: m.waitDesc,
       inputSchema: { timeout_seconds: z.number().int().min(1).max(MAX_WAIT_SECONDS).optional().describe(m.waitTimeoutDesc), session },
     },
-    guard(async ({ timeout_seconds, session }, extra) => {
+    guard(async (args, extra) => {
+      const { timeout_seconds } = args;
+      const session = callerOf("wait", args);
       // An agent agentama delivers into must not block its turn: the hub only delivers once the turn has ended.
       if (hub.agents.get(agentId)?.driver.capabilities.pushes) {
         return m.noNeedToWait;
