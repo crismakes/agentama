@@ -1,5 +1,7 @@
 # agentama
 
+English · [简体中文](README.zh-CN.md)
+
 **A bridge between coding agents in different apps.**
 
 You already talk to Claude Code, Codex, Antigravity… each in its own app, in its own conversations.
@@ -34,6 +36,11 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
   is back and it has answered.
 - **It says where a message comes from.** Deliveries start with `[agentama]` and name the sending agent and its
   conversation, so the agent can tell them from the user typing.
+- **Delivered, or picked up.** Codex and Antigravity get tasks and answers as new messages in their conversations,
+  once their turn has ended. Nothing can deliver into a Claude Code conversation yet, so Claude Code picks them up
+  itself: it calls `wait` after sending (the conversation waits there), or runs `agentama wait --agent claude
+  --forever` as a background command and is resumed when something arrives. When something waits for it longer
+  than `pull_notify_after_seconds` (60 s), you get a notification to tell Claude to look.
 - **One task per turn.** An agent that is busy gets the next task when its turn ends.
 - **A new conversation per task** (Codex, Antigravity). Each new task opens a fresh conversation, so contexts stay
   small. It works in the folder of the agent's current conversation; pass `folder` for another project. Follow-ups and fixes go on in the same conversation: send to its conversation id, and a task
@@ -41,9 +48,9 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
   in one conversation before it starts the next. `new_conversations: false` keeps an agent in its one session.
 - **Guards.** A chain of hand-offs is limited in depth (`max_task_depth`), agents busy too long and tool approvals
   waiting in an app raise a notification, and a task can be canceled from the desk.
-- **You talk to one agent, it hands out the work.** Tell the agent in the app you are using what to do; it sends
-  tasks to the others and their answers come back to it. The menu bar app watches; agents can ask you
-  (`send(to="human")`) and you answer there.
+- **Start anywhere.** There is no lead agent: open a conversation in whichever app you like and tell that agent
+  what to do; it hands parts of the work to the other agents, and their answers come back to it. The menu bar app
+  watches; agents can ask you (`send(to="human")`) and you answer there.
 
 ## Quick start
 
@@ -72,11 +79,14 @@ Antigravity); **Connect** (or **Connect All**) does the whole setup for each:
 
 Left for you, because the apps only pick things up at certain moments: new Claude Code sessions get it (open ones do
 not); quit and reopen Codex once; Antigravity asks once per conversation before its first agentama call.
+Codex asks for your approval before every agentama call; once Codex is connected, **Allow** next to "Codex calls
+agentama without asking" turns that prompt off (Connect never does it for you, since it is a safety prompt).
 **Disconnect…** removes exactly what agentama wrote. Other apps (or Claude Code run headless) are added under
 **Add by Hand…**.
 
-Then just talk to one of them, for example in Claude Code: *"use tama to send this to codex: fix the blank login
-page"*. The task opens a new Codex conversation, and Codex's answer comes back to your Claude Code conversation.
+Then just talk to any of them, for example in Codex: *"use tama to send this to antigravity: review the login
+fix"*. The task opens a new Antigravity conversation, and its answer comes back to your Codex conversation. Starting
+in Claude Code works the same way; there Claude waits for the answer with `wait` (see "Delivered, or picked up").
 
 ## The menu bar app
 
@@ -157,7 +167,7 @@ See `src/drivers/`.
 | `send` | hand a task to an agent (name or conversation id) or several; `together` for one combined answer |
 | `reply` | answer a task you were given; it goes back to the sender |
 | `tasks` | your open tasks, or one task in full |
-| `wait` | block until a task or an answer arrives (no tokens while waiting) |
+| `wait` | block until a task or an answer arrives (no tokens while waiting). Only for agents that pick up (Claude Code); for the others it returns at once |
 | `inbox` | take what is waiting now |
 
 ## CLI
@@ -177,8 +187,9 @@ agentama status | show <task> | wait --agent <id> [--forever] | inbox --agent <i
 ## Limits and caveats
 
 - **Local trust only.** agentama binds to 127.0.0.1 and has no authentication: any local process can act as any agent.
-- **One MCP identity per app.** Codex and Antigravity read MCP servers from one global config, so only one agent per
-  app can call agentama's tools as itself. Delivery into any number of conversations works regardless.
+- **One MCP identity per app.** Claude Code, Codex and Antigravity each get agentama's MCP server from one user-wide
+  entry, so only one agent per app can call agentama's tools as itself. Delivery into any number of conversations
+  works regardless.
 - **Driver fragility.** `codex-desktop` and `antigravity` depend on undocumented commands, files and local APIs and
   may break when those apps update.
 - **Headless permissions.** `exec` agents run unattended; grant exactly the tools they need via `args`.
