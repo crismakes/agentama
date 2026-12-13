@@ -76,6 +76,23 @@ describe("answers go back to the Claude Code session that sent the task", () => 
     expect((await waitA).text).toContain("Which branch should I use?");
   });
 
+  it("sends a question to claude by name back to the session whose task it is working on", async () => {
+    const h = setupHub();
+    const [ta] = h.send({ from: "claude", fromSession: "S-A", to: "codex", text: "Fix the login" });
+    h.send({ from: "claude", fromSession: "S-B", to: "codex", text: "Review the docs" });
+    await flush();
+    expect(h.store.task(ta.id)!.status).toBe("working");
+    const waitA = h.waitFor("claude", 5000, { scope: { session: "S-A", own: true } });
+    const [q] = h.send({ from: "codex", to: "claude", text: "Which branch should I use?" });
+    await flush();
+    expect(q.parent).toBe(ta.id);
+    expect(q.to_session).toBe("S-A");
+    expect((await waitA).text).toContain("Which branch should I use?");
+    // Not part of any chain: it waits for a session to ask for it.
+    const [free] = h.send({ from: "codex", to: "claude", parent: null, text: "Something new" });
+    expect(free.to_session).toBeNull();
+  });
+
   it("keeps one background wait per session: a newer one takes over", async () => {
     const h = setupHub();
     const first = h.waitFor("claude", 5000, { scope: { session: "S-A", own: true }, replace: true });

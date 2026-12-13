@@ -33,7 +33,8 @@ Claude Code 对话 ──send(to="codex", …)──▶ agentama ──▶ Codex
 - **送达，Claude Code 也一样。** Codex 和 Antigravity 在这一轮结束后，以新消息的形式在对话里收到任务和回答。
   外部没法往 Claude Code 的对话里发消息，所以 agentama 在 Claude Code 的设置里加了三个 hook：一个在每次调用
   agentama 时写明是哪个会话，一个在会话这一轮结束时把它的回答交给它，一个在后台等着，会话空闲时回答一到就唤醒它。
-  每个回答都回到发出任务的那个会话，开着几个会话也一样。按名字发给 `claude` 的任务会等某个会话来取（`inbox`）；
+  每个回答都回到发出任务的那个会话，开着几个会话也一样；agent 在做某个会话交给它的任务时按名字发给 `claude` 的
+  问题，也回到那个会话。其他按名字发给 `claude` 的任务会等某个会话来取（`inbox`）；
   如果有东西等了超过 `pull_notify_after_seconds`（60 秒），会发通知提醒你让 Claude 去看。
 - **一轮一个任务。** 正忙的 agent 在这一轮结束后才收到下一个任务。
 - **一个任务一个新对话**（Codex、Antigravity）。每个新任务开一个新对话，上下文保持精简。默认在该 agent 当前对话的

@@ -259,7 +259,8 @@ that `codex exec resume` hits when the thread is open in Codex Desktop), then re
    Open from that run: Codex approval waits are not detected (no rollout record for them), so no notification;
    after a hub restart `recovering` lets the next turn end (even one the user started) answer the old task.
 4. ~~Claude Code desktop as a receiver~~ — answers: done 2026-12-13 with hooks (see the design decision). Still open:
-   a task sent to `claude` by name has no session to go to; it waits for one to call `inbox`.
+   a new task sent to `claude` by name has no session to go to; it waits for one to call `inbox`. One sent by name
+   while working on a task a Claude Code session started goes to that session (2026-12-13).
 5. ~~Rename package/CLI from agent-hub/ahub to agentama~~ — done 2026-12-08: package `agentama`, CLI `agentama` + `tama`,
    `~/.agentama/config.yaml` + `data.db` (project: `agentama.yaml` + `.agentama/data.db`); old `agent-hub.yaml` and
    `.agent-hub/hub.db` are still read and moved over on start; env `AGENTAMA_URL`/`AGENTAMA_AGENT` (old `AGENT_HUB_URL`

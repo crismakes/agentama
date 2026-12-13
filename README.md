@@ -40,8 +40,9 @@ Claude Code conversation ──send(to="codex", …)──▶ agentama ──▶
   conversations, once their turn has ended. Nothing can post into a Claude Code conversation from outside, so
   agentama puts three hooks into Claude Code's settings: one names the session in each agentama call, one hands the
   session its answers when its turn ends, and one waits in the background and wakes the session when an answer
-  arrives while it is idle. Each answer goes to the session that sent the task, also with several sessions open. A
-  task sent to `claude` by name waits until a session takes it (`inbox`); when something waits longer than
+  arrives while it is idle. Each answer goes to the session that sent the task, also with several sessions open, and so
+  does a question an agent sends to `claude` by name while working on that session's task. Any other task sent to
+  `claude` by name waits until a session takes it (`inbox`); when something waits longer than
   `pull_notify_after_seconds` (60 s), you get a notification to tell Claude to look.
 - **One task per turn.** An agent that is busy gets the next task when its turn ends.
 - **A new conversation per task** (Codex, Antigravity). Each new task opens a fresh conversation, so contexts stay

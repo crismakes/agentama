@@ -464,7 +464,11 @@ export class Hub extends EventEmitter {
     for (const agent of to) {
       const rt = this.agent(agent);
       const opens = this.opensConversations(rt);
-      const session = targets.get(agent) ?? (opens ? this.matterSession(parent, agent) : this.sessionOf(agent));
+      // A pull agent (Claude Code) has no conversation agentama follows: a task in a chain one of its sessions
+      // started goes back to that session, whose hooks bring it in.
+      const pulls = !rt.driver.capabilities.pushes;
+      const session =
+        targets.get(agent) ?? (opens ? this.matterSession(parent, agent) : ((pulls ? this.matterSession(parent, agent) : null) ?? this.sessionOf(agent)));
       if (folder && (!opens || session)) {
         throw new HubError(
           opens
